@@ -1,0 +1,31 @@
+[package]
+name = "dm-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "Mosyn"
+path = "src/main.rs"
+
+[features]
+default = ["scripting"]
+scripting = ["dep:dm-script"]
+
+[dependencies]
+dm-core.workspace = true
+dm-storage.workspace = true
+dm-render.workspace = true
+dm-media.workspace = true
+dm-script = { workspace = true, optional = true }
+eframe.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
+wgpu.workspace = true
+uuid.workspace = true
+rfd.workspace = true
+png.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true

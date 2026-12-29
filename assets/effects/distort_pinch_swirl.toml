@@ -1,0 +1,32 @@
+id = "distort_pinch_swirl"
+name = "Pinch / Swirl"
+description = "Radial pinch/bulge and twist distortion around center."
+category = "distort"
+tags = ["distort", "pinch", "swirl", "twist"]
+effect_type = "shader"
+
+[[params]]
+id = "pinch"
+label = "Pinch / Bulge"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = -1.0, max = 1.0, step = 0.02 }
+default_value = { kind = "float", value = { value = 0.0 } }
+
+[[params]]
+id = "swirl"
+label = "Swirl"
+data_type = "float"
+control = { control = "slider", slider_type = "angle", min = -360.0, max = 360.0, step = 2.0 }
+default_value = { kind = "float", value = { value = 90.0 } }
+
+[[params]]
+id = "radius"
+label = "Radius"
+data_type = "float"
+control = { control = "slider", slider_type = "percent", min = 0.05, max = 1.0, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.45 } }
+
+[[passes]]
+name = "pinch_swirl_pass"
+shader_id = "distort_pinch_swirl"
+reads_previous = true

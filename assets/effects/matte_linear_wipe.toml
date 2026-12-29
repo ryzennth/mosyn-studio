@@ -1,0 +1,32 @@
+id = "matte_linear_wipe"
+name = "Linear Wipe"
+description = "Reveals or conceals the layer along an angled soft wipe boundary."
+category = "matte"
+tags = ["matte", "wipe", "linear", "transition", "reveal"]
+effect_type = "shader"
+
+[[params]]
+id = "progress"
+label = "Completion"
+data_type = "float"
+control = { control = "slider", slider_type = "percent", min = 0.0, max = 1.0, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.35 } }
+
+[[params]]
+id = "angle"
+label = "Angle (deg)"
+data_type = "float"
+control = { control = "slider", slider_type = "angle", min = -180.0, max = 180.0, step = 1.0 }
+default_value = { kind = "float", value = { value = 0.0 } }
+
+[[params]]
+id = "feather"
+label = "Feather"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.005, max = 0.5, step = 0.005 }
+default_value = { kind = "float", value = { value = 0.06 } }
+
+[[passes]]
+name = "matte_linear_wipe_pass"
+shader_id = "matte_linear_wipe"
+reads_previous = true

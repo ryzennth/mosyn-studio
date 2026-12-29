@@ -1,0 +1,25 @@
+id = "color_hue_sat"
+name = "Hue / Saturation"
+description = "Rotates hue and scales saturation in linear space."
+category = "color"
+tags = ["color", "hue", "saturation"]
+effect_type = "shader"
+
+[[params]]
+id = "hue"
+label = "Hue Shift"
+data_type = "float"
+control = { control = "slider", slider_type = "angle", min = -180.0, max = 180.0, step = 1.0 }
+default_value = { kind = "float", value = { value = 0.0 } }
+
+[[params]]
+id = "saturation"
+label = "Saturation"
+data_type = "float"
+control = { control = "slider", slider_type = "percent", min = 0.0, max = 2.0, step = 0.02 }
+default_value = { kind = "float", value = { value = 1.0 } }
+
+[[passes]]
+name = "hue_sat_pass"
+shader_id = "color_hue_sat"
+reads_previous = true

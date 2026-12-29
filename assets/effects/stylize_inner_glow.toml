@@ -1,0 +1,32 @@
+id = "stylize_inner_glow"
+name = "Inner Glow"
+description = "Soft luminous glow hugging the inside boundary of the alpha silhouette."
+category = "stylize"
+tags = ["stylize", "inner glow", "edge", "light", "rim"]
+effect_type = "shader"
+
+[[params]]
+id = "radius"
+label = "Spread"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 1.0, max = 24.0, step = 0.5 }
+default_value = { kind = "float", value = { value = 8.0 } }
+
+[[params]]
+id = "intensity"
+label = "Intensity"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.0, max = 2.5, step = 0.05 }
+default_value = { kind = "float", value = { value = 1.0 } }
+
+[[params]]
+id = "glow_color"
+label = "Color"
+data_type = "solid_color"
+control = { control = "color" }
+default_value = { kind = "color", value = { value = { r = 0.4, g = 0.65, b = 1.0, a = 1.0 } } }
+
+[[passes]]
+name = "stylize_inner_glow_pass"
+shader_id = "stylize_inner_glow"
+reads_previous = true

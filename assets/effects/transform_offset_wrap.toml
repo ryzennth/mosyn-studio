@@ -1,0 +1,39 @@
+id = "transform_offset_wrap"
+name = "Offset / Wrap"
+description = "Scrolls layer coordinates continuously with seamless edge wrapping."
+category = "transform"
+tags = ["transform", "offset", "wrap", "scroll", "pan"]
+effect_type = "shader"
+
+[[params]]
+id = "offset_x"
+label = "Offset X"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = -2.0, max = 2.0, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.0 } }
+
+[[params]]
+id = "offset_y"
+label = "Offset Y"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = -2.0, max = 2.0, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.0 } }
+
+[[params]]
+id = "scroll_speed_x"
+label = "Auto Scroll X"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = -2.0, max = 2.0, step = 0.05 }
+default_value = { kind = "float", value = { value = 0.0 } }
+
+[[params]]
+id = "scroll_speed_y"
+label = "Auto Scroll Y"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = -2.0, max = 2.0, step = 0.05 }
+default_value = { kind = "float", value = { value = 0.0 } }
+
+[[passes]]
+name = "transform_offset_wrap_pass"
+shader_id = "transform_offset_wrap"
+reads_previous = true

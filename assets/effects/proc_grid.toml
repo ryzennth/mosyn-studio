@@ -1,0 +1,32 @@
+id = "proc_grid"
+name = "Grid"
+description = "Generates a clean customizable linear grid overlay."
+category = "procedural"
+tags = ["procedural", "grid", "lines"]
+effect_type = "shader"
+
+[[params]]
+id = "cells"
+label = "Density"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 2.0, max = 32.0, step = 1.0 }
+default_value = { kind = "float", value = { value = 8.0 } }
+
+[[params]]
+id = "thickness"
+label = "Line Width"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.01, max = 0.25, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.05 } }
+
+[[params]]
+id = "color"
+label = "Line Color"
+data_type = "solid_color"
+control = { control = "color" }
+default_value = { kind = "color", value = { value = { r = 0.3, g = 0.85, b = 1.0, a = 1.0 } } }
+
+[[passes]]
+name = "grid_pass"
+shader_id = "proc_grid"
+reads_previous = true

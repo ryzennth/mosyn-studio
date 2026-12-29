@@ -1,0 +1,25 @@
+id = "distort_bend"
+name = "Warp / Bend"
+description = "Parabolic arch bend warping the layer horizontally or vertically."
+category = "distort"
+tags = ["distort", "bend", "arch", "warp"]
+effect_type = "shader"
+
+[[params]]
+id = "amount"
+label = "Bend"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = -1.0, max = 1.0, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.28 } }
+
+[[params]]
+id = "vertical"
+label = "Vertical"
+data_type = "bool"
+control = { control = "switch" }
+default_value = { kind = "bool", value = false }
+
+[[passes]]
+name = "distort_bend_pass"
+shader_id = "distort_bend"
+reads_previous = true

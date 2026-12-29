@@ -1,0 +1,25 @@
+id = "color_vibrance"
+name = "Vibrance & Saturation"
+description = "Boosts muted colors more strongly than already saturated tones in linear space."
+category = "color"
+tags = ["color", "vibrance", "saturation"]
+effect_type = "shader"
+
+[[params]]
+id = "saturation"
+label = "Saturation"
+data_type = "float"
+control = { control = "slider", slider_type = "percent", min = 0.0, max = 2.5, step = 0.01 }
+default_value = { kind = "float", value = { value = 1.0 } }
+
+[[params]]
+id = "vibrance"
+label = "Vibrance"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = -1.0, max = 1.0, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.35 } }
+
+[[passes]]
+name = "color_vibrance_pass"
+shader_id = "color_vibrance"
+reads_previous = true

@@ -1,0 +1,25 @@
+id = "color_tint"
+name = "Tint"
+description = "Blends a solid color tint over the layer while preserving luminance."
+category = "color"
+tags = ["color", "tint", "wash"]
+effect_type = "shader"
+
+[[params]]
+id = "tint_color"
+label = "Tint Color"
+data_type = "solid_color"
+control = { control = "color" }
+default_value = { kind = "color", value = { value = { r = 1.0, g = 0.55, b = 0.25, a = 1.0 } } }
+
+[[params]]
+id = "amount"
+label = "Amount"
+data_type = "float"
+control = { control = "slider", slider_type = "percent", min = 0.0, max = 1.0, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.45 } }
+
+[[passes]]
+name = "color_tint_pass"
+shader_id = "color_tint"
+reads_previous = true

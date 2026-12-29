@@ -1,0 +1,17 @@
+[package]
+name = "dm-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dm-core.workspace = true
+wgpu.workspace = true
+bytemuck.workspace = true
+pollster.workspace = true
+lyon_tessellation.workspace = true
+ab_glyph.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+naga.workspace = true

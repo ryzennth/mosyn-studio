@@ -1,0 +1,60 @@
+id = "color_balance"
+name = "Color Balance"
+description = "Independent RGB balance for shadows, midtones, and highlights."
+category = "color"
+tags = ["color", "balance", "shadows", "midtones", "highlights", "grade"]
+effect_type = "shader"
+
+[[params]]
+id = "shadows_r"
+label = "Shadows R"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = -0.5, max = 0.5, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.0 } }
+
+[[params]]
+id = "shadows_b"
+label = "Shadows B"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = -0.5, max = 0.5, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.0 } }
+
+[[params]]
+id = "mids_r"
+label = "Midtones R"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = -0.5, max = 0.5, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.0 } }
+
+[[params]]
+id = "mids_g"
+label = "Midtones G"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = -0.5, max = 0.5, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.0 } }
+
+[[params]]
+id = "mids_b"
+label = "Midtones B"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = -0.5, max = 0.5, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.0 } }
+
+[[params]]
+id = "highs_r"
+label = "Highlights R"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = -0.5, max = 0.5, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.0 } }
+
+[[params]]
+id = "highs_b"
+label = "Highlights B"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = -0.5, max = 0.5, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.0 } }
+
+[[passes]]
+name = "color_balance_pass"
+shader_id = "color_balance"
+reads_previous = true

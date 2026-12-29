@@ -1,0 +1,25 @@
+id = "distort_kaleidoscope"
+name = "Kaleidoscope"
+description = "Symmetrical radial wedge reflection creating kaleidoscope patterns."
+category = "distort"
+tags = ["distort", "kaleidoscope", "mirror", "symmetry"]
+effect_type = "shader"
+
+[[params]]
+id = "segments"
+label = "Segments"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 3.0, max = 16.0, step = 1.0 }
+default_value = { kind = "float", value = { value = 6.0 } }
+
+[[params]]
+id = "rotation"
+label = "Rotation (deg)"
+data_type = "float"
+control = { control = "slider", slider_type = "angle", min = -180.0, max = 180.0, step = 1.0 }
+default_value = { kind = "float", value = { value = 0.0 } }
+
+[[passes]]
+name = "distort_kaleidoscope_pass"
+shader_id = "distort_kaleidoscope"
+reads_previous = true

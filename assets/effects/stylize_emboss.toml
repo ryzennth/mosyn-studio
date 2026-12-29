@@ -1,0 +1,25 @@
+id = "stylize_emboss"
+name = "Emboss"
+description = "Directional relief shading for tactile sculpted edges."
+category = "stylize"
+tags = ["stylize", "emboss", "relief", "bevel"]
+effect_type = "shader"
+
+[[params]]
+id = "strength"
+label = "Strength"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.2, max = 6.0, step = 0.1 }
+default_value = { kind = "float", value = { value = 2.0 } }
+
+[[params]]
+id = "angle"
+label = "Light Angle (deg)"
+data_type = "float"
+control = { control = "slider", slider_type = "angle", min = -180.0, max = 180.0, step = 1.0 }
+default_value = { kind = "float", value = { value = 45.0 } }
+
+[[passes]]
+name = "stylize_emboss_pass"
+shader_id = "stylize_emboss"
+reads_previous = true

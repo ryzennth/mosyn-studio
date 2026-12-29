@@ -1,0 +1,25 @@
+id = "repeat_mirror"
+name = "Mirror"
+description = "Reflects one half of the layer symmetrically across a mirror line."
+category = "repeat"
+tags = ["repeat", "mirror", "symmetry", "reflect"]
+effect_type = "shader"
+
+[[params]]
+id = "angle"
+label = "Axis Angle (deg)"
+data_type = "float"
+control = { control = "slider", slider_type = "angle", min = -180.0, max = 180.0, step = 1.0 }
+default_value = { kind = "float", value = { value = 0.0 } }
+
+[[params]]
+id = "offset"
+label = "Axis Offset"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = -0.45, max = 0.45, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.0 } }
+
+[[passes]]
+name = "repeat_mirror_pass"
+shader_id = "repeat_mirror"
+reads_previous = true

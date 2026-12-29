@@ -1,0 +1,25 @@
+id = "stylize_edge_detect"
+name = "Edge Detect"
+description = "Sobel gradient edge detector highlighting sharp contours."
+category = "stylize"
+tags = ["stylize", "edge", "sobel", "outline", "contour"]
+effect_type = "shader"
+
+[[params]]
+id = "strength"
+label = "Strength"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.2, max = 6.0, step = 0.1 }
+default_value = { kind = "float", value = { value = 2.0 } }
+
+[[params]]
+id = "invert"
+label = "Invert"
+data_type = "bool"
+control = { control = "switch" }
+default_value = { kind = "bool", value = false }
+
+[[passes]]
+name = "stylize_edge_detect_pass"
+shader_id = "stylize_edge_detect"
+reads_previous = true

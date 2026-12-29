@@ -1,0 +1,29 @@
+//! Mosyn Studio: Local configuration, project index, `.dmproj` ZIP bundle persistence,
+//! schema migration, atomic writes, zip-slip protection, effect registry, presets, and cache management.
+
+pub mod atomic;
+pub mod bundle;
+pub mod cache;
+pub mod config;
+pub mod effect_registry;
+pub mod error;
+pub mod font_manager;
+pub mod index;
+
+pub use atomic::{atomic_write_bytes, sanitize_relative_path};
+pub use bundle::{
+    extract_assets_to, load_bundle, migrate_scene_value, save_bundle, BundleManifest, LoadedBundle,
+    BUNDLE_ASSETS_PREFIX, BUNDLE_MANIFEST_NAME, BUNDLE_SCENE_NAME,
+};
+pub use cache::CacheManager;
+pub use config::{migrate_legacy_roots, AppConfig, AppPaths, AudioResampler, ThumbBoundsMode, UiTheme};
+pub use effect_registry::{
+    list_effect_presets, list_local_elements, load_effect_preset, save_effect_preset,
+    save_local_element, EffectRegistry, LoadedEffect,
+};
+pub use error::StorageError;
+pub use font_manager::{
+    collect_bundled_fonts, restore_bundled_fonts, validate_font_bytes, FontCategory, FontEntry,
+    FontManager, BUNDLED_FONTS_PREFIX,
+};
+pub use index::{ProjectIndex, ProjectSummary};

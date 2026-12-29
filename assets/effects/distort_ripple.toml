@@ -1,0 +1,39 @@
+id = "distort_ripple"
+name = "Ripple"
+description = "Concentric animated ring ripples radiating from a center point."
+category = "distort"
+tags = ["distort", "ripple", "water", "wave"]
+effect_type = "shader"
+
+[[params]]
+id = "amplitude"
+label = "Amplitude"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.0, max = 0.08, step = 0.001 }
+default_value = { kind = "float", value = { value = 0.018 } }
+
+[[params]]
+id = "frequency"
+label = "Frequency"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 4.0, max = 80.0, step = 1.0 }
+default_value = { kind = "float", value = { value = 28.0 } }
+
+[[params]]
+id = "speed"
+label = "Speed"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.0, max = 10.0, step = 0.1 }
+default_value = { kind = "float", value = { value = 3.0 } }
+
+[[params]]
+id = "center"
+label = "Center"
+data_type = "vec2"
+control = { control = "point", point_type = "layer" }
+default_value = { kind = "vec2", value = { value = { x = 0.5, y = 0.5 } } }
+
+[[passes]]
+name = "distort_ripple_pass"
+shader_id = "distort_ripple"
+reads_previous = true

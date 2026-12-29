@@ -1,0 +1,17 @@
+[package]
+name = "dm-media"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dm-core.workspace = true
+dm-render.workspace = true
+dm-storage.workspace = true
+cpal.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
