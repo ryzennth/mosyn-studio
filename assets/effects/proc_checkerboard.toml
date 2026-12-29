@@ -1,0 +1,32 @@
+id = "proc_checkerboard"
+name = "Checkerboard"
+description = "Generates a two-color procedural checkerboard pattern."
+category = "procedural"
+tags = ["procedural", "checkerboard", "pattern"]
+effect_type = "shader"
+
+[[params]]
+id = "cells"
+label = "Scale"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 2.0, max = 32.0, step = 1.0 }
+default_value = { kind = "float", value = { value = 8.0 } }
+
+[[params]]
+id = "color_a"
+label = "Color A"
+data_type = "solid_color"
+control = { control = "color" }
+default_value = { kind = "color", value = { value = { r = 0.2, g = 0.22, b = 0.26, a = 1.0 } } }
+
+[[params]]
+id = "color_b"
+label = "Color B"
+data_type = "solid_color"
+control = { control = "color" }
+default_value = { kind = "color", value = { value = { r = 0.85, g = 0.88, b = 0.92, a = 1.0 } } }
+
+[[passes]]
+name = "checker_pass"
+shader_id = "proc_checkerboard"
+reads_previous = true

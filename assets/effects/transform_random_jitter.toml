@@ -1,0 +1,25 @@
+id = "transform_random_jitter"
+name = "Random Jitter"
+description = "Stepped high-energy pseudo-random position jitter."
+category = "transform"
+tags = ["transform", "jitter", "random", "glitch"]
+effect_type = "shader"
+
+[[params]]
+id = "amount"
+label = "Amount"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.0, max = 0.1, step = 0.002 }
+default_value = { kind = "float", value = { value = 0.02 } }
+
+[[params]]
+id = "rate"
+label = "Rate (Hz)"
+data_type = "float"
+control = { control = "slider", slider_type = "hz", min = 1.0, max = 60.0, step = 1.0 }
+default_value = { kind = "float", value = { value = 18.0 } }
+
+[[passes]]
+name = "transform_random_jitter_pass"
+shader_id = "transform_random_jitter"
+reads_previous = true

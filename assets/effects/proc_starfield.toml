@@ -1,0 +1,32 @@
+id = "proc_starfield"
+name = "Simple Starfield"
+description = "Twinkling procedural star points overlaid inside the layer."
+category = "procedural"
+tags = ["procedural", "stars", "starfield", "space", "sparkle"]
+effect_type = "shader"
+
+[[params]]
+id = "density"
+label = "Density"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 8.0, max = 64.0, step = 1.0 }
+default_value = { kind = "float", value = { value = 28.0 } }
+
+[[params]]
+id = "twinkle"
+label = "Twinkle Speed"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.0, max = 8.0, step = 0.1 }
+default_value = { kind = "float", value = { value = 2.0 } }
+
+[[params]]
+id = "brightness"
+label = "Brightness"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.0, max = 2.0, step = 0.05 }
+default_value = { kind = "float", value = { value = 1.0 } }
+
+[[passes]]
+name = "proc_starfield_pass"
+shader_id = "proc_starfield"
+reads_previous = true

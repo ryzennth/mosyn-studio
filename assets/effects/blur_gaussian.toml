@@ -1,0 +1,18 @@
+id = "blur_gaussian"
+name = "Gaussian Blur"
+description = "Smooth multi-pass Dual Kawase blur in linear premultiplied alpha."
+category = "blur"
+tags = ["blur", "gaussian", "soft", "kawase"]
+effect_type = "shader"
+
+[[params]]
+id = "radius"
+label = "Radius"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.0, max = 150.0, step = 0.5 }
+default_value = { kind = "float", value = { value = 8.0 } }
+
+[[passes]]
+name = "gaussian_blur_pass"
+shader_id = "blur_gaussian"
+reads_previous = true

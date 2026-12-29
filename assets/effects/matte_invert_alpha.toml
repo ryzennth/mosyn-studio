@@ -1,0 +1,18 @@
+id = "matte_invert_alpha"
+name = "Invert Alpha"
+description = "Flips layer transparency while keeping colors linear premultiplied."
+category = "matte"
+tags = ["matte", "alpha", "invert", "mask"]
+effect_type = "shader"
+
+[[params]]
+id = "keep_color"
+label = "Preserve RGB"
+data_type = "bool"
+control = { control = "switch" }
+default_value = { kind = "bool", value = true }
+
+[[passes]]
+name = "matte_invert_alpha_pass"
+shader_id = "matte_invert_alpha"
+reads_previous = true

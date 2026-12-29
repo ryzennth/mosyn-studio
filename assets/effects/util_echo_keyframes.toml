@@ -1,0 +1,46 @@
+id = "util_echo_keyframes"
+name = "Echo Keyframes"
+description = "Redraws the layer multiple times at earlier timestamps to form keyframe motion trails."
+category = "other"
+tags = ["utility", "echo", "trail", "time", "keyframes"]
+effect_type = "shader"
+
+[[params]]
+id = "count"
+label = "Echo Count"
+data_type = "float"
+control = { control = "slider", slider_type = "integer", min = 1.0, max = 12.0, step = 1.0 }
+default_value = { kind = "float", value = { value = 4.0, keyframes = [] } }
+
+[[params]]
+id = "interval_ms"
+label = "Interval (ms)"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 16.0, max = 500.0, step = 4.0 }
+default_value = { kind = "float", value = { value = 100.0, keyframes = [] } }
+
+[[params]]
+id = "alpha_start"
+label = "Alpha Start"
+data_type = "float"
+control = { control = "slider", slider_type = "percent", min = 0.0, max = 1.0, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.7, keyframes = [] } }
+
+[[params]]
+id = "alpha_decay"
+label = "Alpha Decay"
+data_type = "float"
+control = { control = "slider", slider_type = "percent", min = 0.0, max = 1.0, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.7, keyframes = [] } }
+
+[[params]]
+id = "order"
+label = "Order"
+data_type = "int"
+control = { control = "selector", style = "dropdown", choices = [[0, "Behind"], [1, "Front"]] }
+default_value = { kind = "int", value = 0 }
+
+[[passes]]
+name = "util_echo_keyframes_pass"
+shader_id = "util_echo_keyframes"
+reads_previous = true

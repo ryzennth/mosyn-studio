@@ -1,0 +1,32 @@
+id = "transform_auto_shake"
+name = "Auto Shake"
+description = "Organic multi-frequency camera/layer shake driven by time."
+category = "transform"
+tags = ["transform", "shake", "handheld", "camera"]
+effect_type = "shader"
+
+[[params]]
+id = "magnitude"
+label = "Magnitude"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.0, max = 0.12, step = 0.002 }
+default_value = { kind = "float", value = { value = 0.025 } }
+
+[[params]]
+id = "speed"
+label = "Speed"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.5, max = 20.0, step = 0.25 }
+default_value = { kind = "float", value = { value = 6.0 } }
+
+[[params]]
+id = "rotation"
+label = "Rot Shake (deg)"
+data_type = "float"
+control = { control = "slider", slider_type = "angle", min = 0.0, max = 15.0, step = 0.2 }
+default_value = { kind = "float", value = { value = 2.0 } }
+
+[[passes]]
+name = "transform_auto_shake_pass"
+shader_id = "transform_auto_shake"
+reads_previous = true

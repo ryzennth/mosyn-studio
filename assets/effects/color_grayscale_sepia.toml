@@ -1,0 +1,25 @@
+id = "color_grayscale_sepia"
+name = "Grayscale / Sepia"
+description = "Desaturates to monochrome or applies warm sepia toning."
+category = "color"
+tags = ["color", "grayscale", "sepia", "monochrome", "bw"]
+effect_type = "shader"
+
+[[params]]
+id = "amount"
+label = "Amount"
+data_type = "float"
+control = { control = "slider", slider_type = "percent", min = 0.0, max = 1.0, step = 0.01 }
+default_value = { kind = "float", value = { value = 1.0 } }
+
+[[params]]
+id = "sepia"
+label = "Sepia Tone"
+data_type = "float"
+control = { control = "slider", slider_type = "percent", min = 0.0, max = 1.0, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.0 } }
+
+[[passes]]
+name = "color_grayscale_sepia_pass"
+shader_id = "color_grayscale_sepia"
+reads_previous = true

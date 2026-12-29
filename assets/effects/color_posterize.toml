@@ -1,0 +1,18 @@
+id = "color_posterize"
+name = "Posterize"
+description = "Quantizes tonal values into discrete stepped color bands."
+category = "color"
+tags = ["color", "posterize", "quantize", "bands"]
+effect_type = "shader"
+
+[[params]]
+id = "levels"
+label = "Levels"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 2.0, max = 24.0, step = 1.0 }
+default_value = { kind = "float", value = { value = 5.0 } }
+
+[[passes]]
+name = "color_posterize_pass"
+shader_id = "color_posterize"
+reads_previous = true

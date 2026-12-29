@@ -1,0 +1,32 @@
+id = "matte_chroma_key"
+name = "Chroma Key"
+description = "Removes a target key color with soft feathering."
+category = "matte"
+tags = ["matte", "chroma", "greenscreen", "key"]
+effect_type = "shader"
+
+[[params]]
+id = "key_color"
+label = "Key Color"
+data_type = "solid_color"
+control = { control = "color" }
+default_value = { kind = "color", value = { value = { r = 0.0, g = 1.0, b = 0.0, a = 1.0 } } }
+
+[[params]]
+id = "threshold"
+label = "Threshold"
+data_type = "float"
+control = { control = "slider", slider_type = "percent", min = 0.0, max = 1.0, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.25 } }
+
+[[params]]
+id = "feather"
+label = "Feather"
+data_type = "float"
+control = { control = "slider", slider_type = "percent", min = 0.0, max = 0.5, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.1 } }
+
+[[passes]]
+name = "chroma_key_pass"
+shader_id = "matte_chroma_key"
+reads_previous = true

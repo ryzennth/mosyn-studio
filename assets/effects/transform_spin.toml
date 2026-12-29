@@ -1,0 +1,25 @@
+id = "transform_spin"
+name = "Smooth Spin"
+description = "Continuous smooth angular spin or subtle orbital follow."
+category = "transform"
+tags = ["transform", "spin", "rotate", "orbit", "follow"]
+effect_type = "shader"
+
+[[params]]
+id = "rpm"
+label = "Speed (deg/s)"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = -360.0, max = 360.0, step = 1.0 }
+default_value = { kind = "float", value = { value = 45.0 } }
+
+[[params]]
+id = "scale"
+label = "Zoom"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.3, max = 2.5, step = 0.02 }
+default_value = { kind = "float", value = { value = 1.0 } }
+
+[[passes]]
+name = "transform_spin_pass"
+shader_id = "transform_spin"
+reads_previous = true

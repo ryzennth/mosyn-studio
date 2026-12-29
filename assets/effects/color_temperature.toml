@@ -1,0 +1,25 @@
+id = "color_temperature"
+name = "Temperature & Tint"
+description = "Adjusts warm/cool white balance and green/magenta tint."
+category = "color"
+tags = ["color", "temperature", "warm", "cool", "white balance"]
+effect_type = "shader"
+
+[[params]]
+id = "temperature"
+label = "Temperature"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = -1.0, max = 1.0, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.0 } }
+
+[[params]]
+id = "green_magenta"
+label = "Green / Magenta"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = -1.0, max = 1.0, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.0 } }
+
+[[passes]]
+name = "color_temperature_pass"
+shader_id = "color_temperature"
+reads_previous = true

@@ -1,0 +1,25 @@
+id = "blur_motion"
+name = "Motion Blur"
+description = "Velocity-driven directional smear for crisp high-speed motion."
+category = "blur"
+tags = ["blur", "motion", "velocity", "directional"]
+effect_type = "shader"
+
+[[params]]
+id = "velocity"
+label = "Velocity"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.0, max = 0.25, step = 0.002 }
+default_value = { kind = "float", value = { value = 0.04 } }
+
+[[params]]
+id = "angle"
+label = "Direction (deg)"
+data_type = "float"
+control = { control = "slider", slider_type = "angle", min = -180.0, max = 180.0, step = 1.0 }
+default_value = { kind = "float", value = { value = 0.0 } }
+
+[[passes]]
+name = "blur_motion_pass"
+shader_id = "blur_motion"
+reads_previous = true

@@ -1,0 +1,40 @@
+id = "util_magnify_background"
+name = "Magnify Background"
+description = "Magnifies the composited backdrop behind this layer inside its alpha mask."
+category = "other"
+tags = ["utility", "backdrop", "magnify", "lens", "zoom"]
+effect_type = "shader"
+
+[[params]]
+id = "magnification"
+label = "Magnification"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.5, max = 5.0, step = 0.05 }
+default_value = { kind = "float", value = { value = 1.8, keyframes = [] } }
+
+[[params]]
+id = "offset_x"
+label = "Offset X"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = -0.5, max = 0.5, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.0, keyframes = [] } }
+
+[[params]]
+id = "offset_y"
+label = "Offset Y"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = -0.5, max = 0.5, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.0, keyframes = [] } }
+
+[[params]]
+id = "opacity"
+label = "Opacity"
+data_type = "float"
+control = { control = "slider", slider_type = "percent", min = 0.0, max = 1.0, step = 0.01 }
+default_value = { kind = "float", value = { value = 1.0, keyframes = [] } }
+
+[[passes]]
+name = "util_magnify_background_pass"
+shader_id = "util_magnify_background"
+reads_previous = true
+reads_backdrop = true

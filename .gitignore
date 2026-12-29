@@ -1,0 +1,35 @@
+# Build artifacts
+/target/
+*.exe
+*.dll
+*.so
+*.dylib
+*.pdb
+*.lib
+
+# Packaging & local archives
+*.zip
+*.tar.gz
+*.7z
+*.apk
+
+# Local project & cache files
+*.dmproj
+*.mosyn
+dm_config/
+dm_data/
+dm_cache/
+
+# Logs & temp files
+*.log
+tmp/
+temp/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo

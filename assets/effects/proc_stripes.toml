@@ -1,0 +1,46 @@
+id = "proc_stripes"
+name = "Stripes"
+description = "Crisp animated diagonal or parallel stripe pattern overlay."
+category = "procedural"
+tags = ["procedural", "stripes", "lines", "pattern"]
+effect_type = "shader"
+
+[[params]]
+id = "count"
+label = "Count"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 2.0, max = 48.0, step = 1.0 }
+default_value = { kind = "float", value = { value = 12.0 } }
+
+[[params]]
+id = "angle"
+label = "Angle (deg)"
+data_type = "float"
+control = { control = "slider", slider_type = "angle", min = -180.0, max = 180.0, step = 1.0 }
+default_value = { kind = "float", value = { value = 35.0 } }
+
+[[params]]
+id = "duty"
+label = "Width Ratio"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.05, max = 0.95, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.45 } }
+
+[[params]]
+id = "speed"
+label = "Scroll Speed"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = -4.0, max = 4.0, step = 0.05 }
+default_value = { kind = "float", value = { value = 0.5 } }
+
+[[params]]
+id = "stripe_color"
+label = "Color"
+data_type = "solid_color"
+control = { control = "color" }
+default_value = { kind = "color", value = { value = { r = 1.0, g = 1.0, b = 1.0, a = 1.0 } } }
+
+[[passes]]
+name = "proc_stripes_pass"
+shader_id = "proc_stripes"
+reads_previous = true

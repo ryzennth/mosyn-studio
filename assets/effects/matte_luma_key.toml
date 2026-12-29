@@ -1,0 +1,32 @@
+id = "matte_luma_key"
+name = "Luma Key"
+description = "Removes dark or bright pixels based on linear luminance."
+category = "matte"
+tags = ["matte", "luma", "key"]
+effect_type = "shader"
+
+[[params]]
+id = "low"
+label = "Low Threshold"
+data_type = "float"
+control = { control = "slider", slider_type = "percent", min = 0.0, max = 1.0, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.1 } }
+
+[[params]]
+id = "high"
+label = "High Threshold"
+data_type = "float"
+control = { control = "slider", slider_type = "percent", min = 0.0, max = 1.0, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.9 } }
+
+[[params]]
+id = "invert"
+label = "Invert Matte"
+data_type = "bool"
+control = { control = "switch" }
+default_value = { kind = "bool", value = false }
+
+[[passes]]
+name = "luma_key_pass"
+shader_id = "matte_luma_key"
+reads_previous = true

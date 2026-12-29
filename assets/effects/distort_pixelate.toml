@@ -1,0 +1,18 @@
+id = "distort_pixelate"
+name = "Mosaic / Pixelate"
+description = "Groups pixels into crisp rectangular mosaic blocks."
+category = "distort"
+tags = ["distort", "mosaic", "pixelate", "retro"]
+effect_type = "shader"
+
+[[params]]
+id = "cell_size"
+label = "Block Size"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 2.0, max = 96.0, step = 1.0 }
+default_value = { kind = "float", value = { value = 14.0 } }
+
+[[passes]]
+name = "distort_pixelate_pass"
+shader_id = "distort_pixelate"
+reads_previous = true

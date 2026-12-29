@@ -1,0 +1,32 @@
+id = "distort_wave_warp"
+name = "Wave Warp"
+description = "Sinusoidal wave distortion animated over time."
+category = "distort"
+tags = ["distort", "wave", "warp"]
+effect_type = "shader"
+
+[[params]]
+id = "amplitude"
+label = "Amplitude"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.0, max = 0.15, step = 0.002 }
+default_value = { kind = "float", value = { value = 0.02 } }
+
+[[params]]
+id = "frequency"
+label = "Frequency"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.5, max = 30.0, step = 0.5 }
+default_value = { kind = "float", value = { value = 8.0 } }
+
+[[params]]
+id = "phase"
+label = "Phase"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.0, max = 10.0, step = 0.1 }
+default_value = { kind = "float", value = { value = 0.0 } }
+
+[[passes]]
+name = "wave_warp_pass"
+shader_id = "distort_wave_warp"
+reads_previous = true

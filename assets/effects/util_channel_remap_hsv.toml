@@ -1,0 +1,39 @@
+id = "util_channel_remap_hsv"
+name = "Channel Remap (HSV)"
+description = "Converts linear RGB to HSV, remaps H, S, V, and A channels, then converts back."
+category = "other"
+tags = ["utility", "channel", "remap", "hsv", "hue", "value"]
+effect_type = "shader"
+
+[[params]]
+id = "h_src"
+label = "Hue From"
+data_type = "int"
+control = { control = "selector", style = "dropdown", choices = [[0, "H"], [1, "S"], [2, "V"], [3, "A"], [4, "0"], [5, "1"]] }
+default_value = { kind = "int", value = 0 }
+
+[[params]]
+id = "s_src"
+label = "Saturation From"
+data_type = "int"
+control = { control = "selector", style = "dropdown", choices = [[0, "H"], [1, "S"], [2, "V"], [3, "A"], [4, "0"], [5, "1"]] }
+default_value = { kind = "int", value = 1 }
+
+[[params]]
+id = "v_src"
+label = "Value From"
+data_type = "int"
+control = { control = "selector", style = "dropdown", choices = [[0, "H"], [1, "S"], [2, "V"], [3, "A"], [4, "0"], [5, "1"]] }
+default_value = { kind = "int", value = 2 }
+
+[[params]]
+id = "a_src"
+label = "Alpha From"
+data_type = "int"
+control = { control = "selector", style = "dropdown", choices = [[0, "H"], [1, "S"], [2, "V"], [3, "A"], [4, "0"], [5, "1"]] }
+default_value = { kind = "int", value = 3 }
+
+[[passes]]
+name = "util_channel_remap_hsv_pass"
+shader_id = "util_channel_remap_hsv"
+reads_previous = true

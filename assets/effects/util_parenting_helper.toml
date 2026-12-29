@@ -1,0 +1,39 @@
+id = "util_parenting_helper"
+name = "Parenting Helper"
+description = "Weights how strongly parent position, rotation, and scale affect this child layer."
+category = "other"
+tags = ["utility", "parent", "rig", "follow", "constraint"]
+effect_type = "shader"
+
+[[params]]
+id = "pos_x_pct"
+label = "Position X (%)"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.0, max = 100.0, step = 1.0 }
+default_value = { kind = "float", value = { value = 100.0, keyframes = [] } }
+
+[[params]]
+id = "pos_y_pct"
+label = "Position Y (%)"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.0, max = 100.0, step = 1.0 }
+default_value = { kind = "float", value = { value = 100.0, keyframes = [] } }
+
+[[params]]
+id = "rot_pct"
+label = "Rotation (%)"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.0, max = 100.0, step = 1.0 }
+default_value = { kind = "float", value = { value = 100.0, keyframes = [] } }
+
+[[params]]
+id = "scale_pct"
+label = "Scale (%)"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.0, max = 100.0, step = 1.0 }
+default_value = { kind = "float", value = { value = 100.0, keyframes = [] } }
+
+[[passes]]
+name = "util_parenting_helper_pass"
+shader_id = "util_parenting_helper"
+reads_previous = true

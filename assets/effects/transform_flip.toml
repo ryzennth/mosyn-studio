@@ -1,0 +1,25 @@
+id = "transform_flip"
+name = "Flip"
+description = "Mirrors the layer horizontally and/or vertically."
+category = "transform"
+tags = ["transform", "flip", "mirror", "reflect"]
+effect_type = "shader"
+
+[[params]]
+id = "flip_x"
+label = "Flip Horizontal"
+data_type = "bool"
+control = { control = "switch" }
+default_value = { kind = "bool", value = true }
+
+[[params]]
+id = "flip_y"
+label = "Flip Vertical"
+data_type = "bool"
+control = { control = "switch" }
+default_value = { kind = "bool", value = false }
+
+[[passes]]
+name = "transform_flip_pass"
+shader_id = "transform_flip"
+reads_previous = true

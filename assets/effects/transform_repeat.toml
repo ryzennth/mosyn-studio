@@ -1,0 +1,32 @@
+id = "transform_repeat"
+name = "Linear Repeat"
+description = "Repeats copies of the layer with offset and alpha fade."
+category = "transform"
+tags = ["transform", "repeat", "echo"]
+effect_type = "shader"
+
+[[params]]
+id = "copies"
+label = "Copies"
+data_type = "float"
+control = { control = "slider", slider_type = "integer", min = 1.0, max = 6.0, step = 1.0 }
+default_value = { kind = "float", value = { value = 3.0 } }
+
+[[params]]
+id = "offset_x"
+label = "Offset X"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = -0.3, max = 0.3, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.08 } }
+
+[[params]]
+id = "offset_y"
+label = "Offset Y"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = -0.3, max = 0.3, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.0 } }
+
+[[passes]]
+name = "repeat_pass"
+shader_id = "transform_repeat"
+reads_previous = true

@@ -1,0 +1,39 @@
+id = "proc_gradient_overlay"
+name = "Gradient Overlay"
+description = "Blends a smooth two-color linear gradient over the layer."
+category = "procedural"
+tags = ["procedural", "gradient", "overlay", "tint"]
+effect_type = "shader"
+
+[[params]]
+id = "color_a"
+label = "Color A"
+data_type = "solid_color"
+control = { control = "color" }
+default_value = { kind = "color", value = { value = { r = 0.39, g = 0.4, b = 0.95, a = 1.0 } } }
+
+[[params]]
+id = "color_b"
+label = "Color B"
+data_type = "solid_color"
+control = { control = "color" }
+default_value = { kind = "color", value = { value = { r = 0.96, g = 0.25, b = 0.55, a = 1.0 } } }
+
+[[params]]
+id = "angle"
+label = "Angle (deg)"
+data_type = "float"
+control = { control = "slider", slider_type = "angle", min = -180.0, max = 180.0, step = 1.0 }
+default_value = { kind = "float", value = { value = 45.0 } }
+
+[[params]]
+id = "opacity"
+label = "Blend"
+data_type = "float"
+control = { control = "slider", slider_type = "percent", min = 0.0, max = 1.0, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.5 } }
+
+[[passes]]
+name = "proc_gradient_overlay_pass"
+shader_id = "proc_gradient_overlay"
+reads_previous = true

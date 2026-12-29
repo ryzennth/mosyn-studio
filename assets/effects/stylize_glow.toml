@@ -1,0 +1,39 @@
+id = "stylize_glow"
+name = "Glow / Bloom"
+description = "Soft additive halo radiating from bright areas in linear space."
+category = "stylize"
+tags = ["stylize", "glow", "bloom", "light", "neon"]
+effect_type = "shader"
+
+[[params]]
+id = "threshold"
+label = "Threshold"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.0, max = 1.0, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.35 } }
+
+[[params]]
+id = "radius"
+label = "Radius"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 1.0, max = 24.0, step = 0.5 }
+default_value = { kind = "float", value = { value = 8.0 } }
+
+[[params]]
+id = "intensity"
+label = "Intensity"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.0, max = 3.0, step = 0.05 }
+default_value = { kind = "float", value = { value = 1.1 } }
+
+[[params]]
+id = "tint"
+label = "Tint Color"
+data_type = "solid_color"
+control = { control = "color" }
+default_value = { kind = "color", value = { value = { r = 1.0, g = 1.0, b = 1.0, a = 1.0 } } }
+
+[[passes]]
+name = "stylize_glow_pass"
+shader_id = "stylize_glow"
+reads_previous = true

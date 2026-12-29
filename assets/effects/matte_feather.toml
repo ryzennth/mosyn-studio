@@ -1,0 +1,25 @@
+id = "matte_feather"
+name = "Soft Edge / Feather"
+description = "Softly fades the outer edges of the frame with rounded corners."
+category = "matte"
+tags = ["matte", "feather", "soft edge", "fade", "mask"]
+effect_type = "shader"
+
+[[params]]
+id = "feather_x"
+label = "Feather X"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.01, max = 0.5, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.14 } }
+
+[[params]]
+id = "feather_y"
+label = "Feather Y"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.01, max = 0.5, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.14 } }
+
+[[passes]]
+name = "matte_feather_pass"
+shader_id = "matte_feather"
+reads_previous = true

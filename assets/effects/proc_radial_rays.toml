@@ -1,0 +1,39 @@
+id = "proc_radial_rays"
+name = "Radial Rays / Starburst"
+description = "Rotating sun-ray starburst beams emanating from the center."
+category = "procedural"
+tags = ["procedural", "rays", "starburst", "sunburst", "radial"]
+effect_type = "shader"
+
+[[params]]
+id = "rays"
+label = "Ray Count"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 3.0, max = 48.0, step = 1.0 }
+default_value = { kind = "float", value = { value = 16.0 } }
+
+[[params]]
+id = "speed"
+label = "Spin Speed"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = -4.0, max = 4.0, step = 0.05 }
+default_value = { kind = "float", value = { value = 0.4 } }
+
+[[params]]
+id = "opacity"
+label = "Blend"
+data_type = "float"
+control = { control = "slider", slider_type = "percent", min = 0.0, max = 1.0, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.45 } }
+
+[[params]]
+id = "ray_color"
+label = "Color"
+data_type = "solid_color"
+control = { control = "color" }
+default_value = { kind = "color", value = { value = { r = 1.0, g = 0.9, b = 0.55, a = 1.0 } } }
+
+[[passes]]
+name = "proc_radial_rays_pass"
+shader_id = "proc_radial_rays"
+reads_previous = true

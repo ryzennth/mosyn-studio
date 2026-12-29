@@ -1,0 +1,25 @@
+id = "blur_radial"
+name = "Radial Spin Blur"
+description = "Rotational spin blur centered around a target pivot point."
+category = "blur"
+tags = ["blur", "radial", "spin", "rotate"]
+effect_type = "shader"
+
+[[params]]
+id = "angle"
+label = "Angle (deg)"
+data_type = "float"
+control = { control = "slider", slider_type = "angle", min = 0.0, max = 60.0, step = 0.5 }
+default_value = { kind = "float", value = { value = 14.0 } }
+
+[[params]]
+id = "center"
+label = "Center"
+data_type = "vec2"
+control = { control = "point", point_type = "layer" }
+default_value = { kind = "vec2", value = { value = { x = 0.5, y = 0.5 } } }
+
+[[passes]]
+name = "blur_radial_pass"
+shader_id = "blur_radial"
+reads_previous = true

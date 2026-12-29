@@ -1,0 +1,39 @@
+id = "util_fill_behind"
+name = "Fill Behind"
+description = "Fills empty frame space behind the layer with a scaled, blurred, and dimmed copy of itself."
+category = "other"
+tags = ["utility", "letterbox", "blur", "fill", "background"]
+effect_type = "shader"
+
+[[params]]
+id = "scale"
+label = "Scale"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 1.0, max = 4.0, step = 0.05 }
+default_value = { kind = "float", value = { value = 1.6, keyframes = [] } }
+
+[[params]]
+id = "blur_radius"
+label = "Blur Radius"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.0, max = 24.0, step = 0.5 }
+default_value = { kind = "float", value = { value = 10.0, keyframes = [] } }
+
+[[params]]
+id = "dim"
+label = "Dim"
+data_type = "float"
+control = { control = "slider", slider_type = "percent", min = 0.0, max = 1.0, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.35, keyframes = [] } }
+
+[[params]]
+id = "opacity"
+label = "Background Opacity"
+data_type = "float"
+control = { control = "slider", slider_type = "percent", min = 0.0, max = 1.0, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.95, keyframes = [] } }
+
+[[passes]]
+name = "util_fill_behind_pass"
+shader_id = "util_fill_behind"
+reads_previous = true

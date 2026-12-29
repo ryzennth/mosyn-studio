@@ -1,0 +1,25 @@
+id = "stylize_rgb_split"
+name = "RGB Split (Chromatic)"
+description = "Separates red, green, and blue channels along an angle."
+category = "stylize"
+tags = ["stylize", "rgb", "chromatic", "aberration", "glitch"]
+effect_type = "shader"
+
+[[params]]
+id = "offset"
+label = "Offset"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.0, max = 0.06, step = 0.001 }
+default_value = { kind = "float", value = { value = 0.008 } }
+
+[[params]]
+id = "angle"
+label = "Angle (deg)"
+data_type = "float"
+control = { control = "slider", slider_type = "angle", min = -180.0, max = 180.0, step = 1.0 }
+default_value = { kind = "float", value = { value = 0.0 } }
+
+[[passes]]
+name = "stylize_rgb_split_pass"
+shader_id = "stylize_rgb_split"
+reads_previous = true

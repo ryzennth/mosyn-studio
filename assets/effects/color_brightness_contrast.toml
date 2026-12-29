@@ -1,0 +1,25 @@
+id = "color_brightness_contrast"
+name = "Brightness / Contrast"
+description = "Offsets luminance and scales contrast around mid-gray."
+category = "color"
+tags = ["color", "brightness", "contrast"]
+effect_type = "shader"
+
+[[params]]
+id = "brightness"
+label = "Brightness"
+data_type = "float"
+control = { control = "slider", slider_type = "percent", min = -1.0, max = 1.0, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.0 } }
+
+[[params]]
+id = "contrast"
+label = "Contrast"
+data_type = "float"
+control = { control = "slider", slider_type = "percent", min = -1.0, max = 1.0, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.0 } }
+
+[[passes]]
+name = "bc_pass"
+shader_id = "color_brightness_contrast"
+reads_previous = true

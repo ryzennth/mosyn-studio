@@ -1,0 +1,32 @@
+id = "transform_swing"
+name = "Swing"
+description = "Smooth pendulum rotation oscillating back and forth around a pivot."
+category = "transform"
+tags = ["transform", "swing", "pendulum", "rotate"]
+effect_type = "shader"
+
+[[params]]
+id = "frequency"
+label = "Frequency (Hz)"
+data_type = "float"
+control = { control = "slider", slider_type = "hz", min = 0.1, max = 6.0, step = 0.05 }
+default_value = { kind = "float", value = { value = 1.0 } }
+
+[[params]]
+id = "angle"
+label = "Angle (deg)"
+data_type = "float"
+control = { control = "slider", slider_type = "angle", min = 0.0, max = 90.0, step = 1.0 }
+default_value = { kind = "float", value = { value = 18.0 } }
+
+[[params]]
+id = "pivot"
+label = "Pivot"
+data_type = "vec2"
+control = { control = "point", point_type = "layer" }
+default_value = { kind = "vec2", value = { value = { x = 0.5, y = 0.2 } } }
+
+[[passes]]
+name = "transform_swing_pass"
+shader_id = "transform_swing"
+reads_previous = true

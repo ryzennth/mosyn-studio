@@ -1,0 +1,32 @@
+id = "stylize_flicker"
+name = "Blink / Flicker"
+description = "Periodic strobe blink or organic light flicker modulating opacity."
+category = "stylize"
+tags = ["stylize", "blink", "flicker", "strobe", "flash"]
+effect_type = "shader"
+
+[[params]]
+id = "frequency"
+label = "Frequency (Hz)"
+data_type = "float"
+control = { control = "slider", slider_type = "hz", min = 0.5, max = 30.0, step = 0.5 }
+default_value = { kind = "float", value = { value = 6.0 } }
+
+[[params]]
+id = "amount"
+label = "Depth"
+data_type = "float"
+control = { control = "slider", slider_type = "percent", min = 0.0, max = 1.0, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.75 } }
+
+[[params]]
+id = "hard_blink"
+label = "Hard Blink"
+data_type = "bool"
+control = { control = "switch" }
+default_value = { kind = "bool", value = false }
+
+[[passes]]
+name = "stylize_flicker_pass"
+shader_id = "stylize_flicker"
+reads_previous = true

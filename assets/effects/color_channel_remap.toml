@@ -1,0 +1,39 @@
+id = "color_channel_remap"
+name = "Channel Remap"
+description = "Routes R, G, B, and A output channels from any source channel."
+category = "color"
+tags = ["color", "channel", "remap", "rgba", "swap"]
+effect_type = "shader"
+
+[[params]]
+id = "r_src"
+label = "Red From"
+data_type = "int"
+control = { control = "selector", style = "dropdown", choices = [[0, "R"], [1, "G"], [2, "B"], [3, "A"], [4, "Zero"], [5, "One"]] }
+default_value = { kind = "int", value = 0 }
+
+[[params]]
+id = "g_src"
+label = "Green From"
+data_type = "int"
+control = { control = "selector", style = "dropdown", choices = [[0, "R"], [1, "G"], [2, "B"], [3, "A"], [4, "Zero"], [5, "One"]] }
+default_value = { kind = "int", value = 1 }
+
+[[params]]
+id = "b_src"
+label = "Blue From"
+data_type = "int"
+control = { control = "selector", style = "dropdown", choices = [[0, "R"], [1, "G"], [2, "B"], [3, "A"], [4, "Zero"], [5, "One"]] }
+default_value = { kind = "int", value = 2 }
+
+[[params]]
+id = "a_src"
+label = "Alpha From"
+data_type = "int"
+control = { control = "selector", style = "dropdown", choices = [[0, "R"], [1, "G"], [2, "B"], [3, "A"], [4, "Zero"], [5, "One"]] }
+default_value = { kind = "int", value = 3 }
+
+[[passes]]
+name = "color_channel_remap_pass"
+shader_id = "color_channel_remap"
+reads_previous = true

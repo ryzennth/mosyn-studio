@@ -1,0 +1,32 @@
+id = "distort_turbulent"
+name = "Turbulent Displace"
+description = "Organic procedural turbulence warping layer coordinates."
+category = "distort"
+tags = ["distort", "turbulent", "displace", "organic", "warp"]
+effect_type = "shader"
+
+[[params]]
+id = "amount"
+label = "Amount"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.0, max = 0.15, step = 0.002 }
+default_value = { kind = "float", value = { value = 0.03 } }
+
+[[params]]
+id = "scale"
+label = "Scale"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 2.0, max = 30.0, step = 0.5 }
+default_value = { kind = "float", value = { value = 8.0 } }
+
+[[params]]
+id = "speed"
+label = "Evolution Speed"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.0, max = 5.0, step = 0.1 }
+default_value = { kind = "float", value = { value = 1.0 } }
+
+[[passes]]
+name = "distort_turbulent_pass"
+shader_id = "distort_turbulent"
+reads_previous = true

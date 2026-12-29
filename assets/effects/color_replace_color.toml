@@ -1,0 +1,39 @@
+id = "color_replace_color"
+name = "Replace Color"
+description = "Swaps a targeted source hue/color with a replacement color."
+category = "color"
+tags = ["color", "replace", "hot color", "swap"]
+effect_type = "shader"
+
+[[params]]
+id = "source_color"
+label = "Target Color"
+data_type = "solid_color"
+control = { control = "color" }
+default_value = { kind = "color", value = { value = { r = 0.9, g = 0.2, b = 0.2, a = 1.0 } } }
+
+[[params]]
+id = "new_color"
+label = "Replace With"
+data_type = "solid_color"
+control = { control = "color" }
+default_value = { kind = "color", value = { value = { r = 0.2, g = 0.7, b = 1.0, a = 1.0 } } }
+
+[[params]]
+id = "tolerance"
+label = "Tolerance"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.02, max = 1.0, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.3 } }
+
+[[params]]
+id = "feather"
+label = "Feather"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.01, max = 0.6, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.15 } }
+
+[[passes]]
+name = "color_replace_color_pass"
+shader_id = "color_replace_color"
+reads_previous = true

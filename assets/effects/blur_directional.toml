@@ -1,0 +1,25 @@
+id = "blur_directional"
+name = "Directional Blur"
+description = "Motion-style blur along an arbitrary angle."
+category = "blur"
+tags = ["blur", "motion", "directional"]
+effect_type = "shader"
+
+[[params]]
+id = "strength"
+label = "Strength"
+data_type = "float"
+control = { control = "slider", slider_type = "float", min = 0.0, max = 40.0, step = 0.5 }
+default_value = { kind = "float", value = { value = 10.0 } }
+
+[[params]]
+id = "angle"
+label = "Angle"
+data_type = "float"
+control = { control = "slider", slider_type = "angle", min = -180.0, max = 180.0, step = 1.0 }
+default_value = { kind = "float", value = { value = 0.0 } }
+
+[[passes]]
+name = "dir_blur_pass"
+shader_id = "blur_directional"
+reads_previous = true
