@@ -20,6 +20,8 @@ dm_config/
 dm_data/
 dm_cache/
 /outputs/
+/output/
+referensi/
 
 # Logs & temp files
 *.log
