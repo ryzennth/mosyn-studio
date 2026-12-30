@@ -798,3 +798,55 @@ fn autosave_snapshot_roundtrip_and_preview_scale_config() {
     clear_autosave(&autosave_dir);
     assert!(peek_autosave_metadata(&autosave_dir).is_none());
 }
+
+#[test]
+fn default_projects_dir_resolution_recent_cap_and_scan_sorted() {
+    let dir = TempDir::new().expect("tempdir");
+    let custom = dir.path().join("custom_projects");
+
+    // 1. Resolution falls back cleanly when None or blank.
+    let base = dm_storage::default_projects_dir();
+    assert_eq!(dm_storage::resolve_default_projects_dir(None), base);
+    assert_eq!(dm_storage::resolve_default_projects_dir(Some("   ")), base);
+    assert_eq!(
+        dm_storage::resolve_default_projects_dir(Some(custom.to_str().unwrap())),
+        custom
+    );
+
+    // 2. ensure_default_projects_dir creates missing folder.
+    let ensured =
+        dm_storage::ensure_default_projects_dir(Some(custom.to_str().unwrap())).expect("ensure dir");
+    assert!(ensured.is_dir());
+
+    // 3. scan_projects_dir sorts newest-first and skips corrupt bundles.
+    let mut s1 = Scene::new("Older", 1280, 720, 3000, 3000);
+    s1.modified_epoch_ms = 1_000;
+    let p1 = custom.join("older.dmproj");
+    save_bundle(&p1, &s1, &BTreeMap::new()).expect("save older");
+
+    let mut s2 = Scene::new("Newer", 1280, 720, 3000, 3000);
+    s2.modified_epoch_ms = 9_000_000_000_000;
+    let p2 = custom.join("newer.dmproj");
+    save_bundle(&p2, &s2, &BTreeMap::new()).expect("save newer");
+
+    fs::write(custom.join("broken.dmproj"), b"not a zip").expect("write broken");
+    fs::write(custom.join("ignore.txt"), b"hello").expect("write txt");
+
+    let scanned = dm_storage::scan_projects_dir(&custom);
+    assert_eq!(scanned.len(), 2);
+    assert_eq!(scanned[0].title, "Newer");
+    assert_eq!(scanned[1].title, "Older");
+
+    // 4. AppConfig::push_recent_project deduplicates case-insensitively and caps at 10.
+    let mut cfg = AppConfig::default();
+    for i in 0..14 {
+        cfg.push_recent_project(format!("C:\\Projects\\p{i}.dmproj"));
+    }
+    assert_eq!(cfg.recent_projects.len(), AppConfig::MAX_RECENT_PROJECTS);
+    assert_eq!(cfg.recent_projects[0], "C:\\Projects\\p13.dmproj");
+    cfg.push_recent_project("c:\\projects\\p10.dmproj");
+    assert_eq!(cfg.recent_projects.len(), AppConfig::MAX_RECENT_PROJECTS);
+    assert_eq!(cfg.recent_projects[0].to_ascii_lowercase(), "c:\\projects\\p10.dmproj");
+    cfg.remove_recent_project("C:\\Projects\\p10.dmproj");
+    assert_eq!(cfg.recent_projects.len(), AppConfig::MAX_RECENT_PROJECTS - 1);
+}

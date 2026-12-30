@@ -15,12 +15,12 @@ use dm_media::{
     ExportHandle, ExportProgress,
 };
 use dm_storage::{
-    clear_autosave, collect_assets_into_dir, collect_bundled_fonts, find_missing_media,
-    list_effect_presets, load_bundle, load_latest_autosave, load_xml_template,
+    clear_autosave, collect_assets_into_dir, collect_bundled_fonts, ensure_default_projects_dir,
+    find_missing_media, list_effect_presets, load_bundle, load_latest_autosave, load_xml_template,
     peek_autosave_metadata, relink_media_path, resolve_autosave_dir, restore_bundled_fonts,
-    save_bundle, save_xml_template, write_autosave_snapshot, AppConfig, AppPaths,
-    AutosaveMetadata, CacheManager, EffectRegistry, FontManager, MissingMediaRef, ProjectIndex,
-    ProjectSummary,
+    save_bundle, save_xml_template, scan_projects_dir, write_autosave_snapshot, AppConfig,
+    AppPaths, AutosaveMetadata, CacheManager, EffectRegistry, FontManager, MissingMediaRef,
+    ProjectIndex, ProjectSummary,
 };
 use uuid::Uuid;
 
@@ -455,7 +455,7 @@ impl EditorController {
         let mut demo = Scene::new("Untitled Project", 1920, 1080, 3000, 10_000);
         demo.background = Color::rgba(0.08, 0.09, 0.12, 1.0);
 
-        Self {
+        let mut ctrl = Self {
             paths,
             config,
             cache,
@@ -562,6 +562,83 @@ impl EditorController {
             autosave_last_saved: None,
             pending_recovery,
             missing_media: Vec::new(),
+        };
+        ctrl.refresh_projects_from_disk(false);
+        ctrl
+    }
+
+    /// Returns the shared default projects folder (Settings override or `<Documents>/Mosyn Studio/Projects`).
+    pub fn effective_projects_dir(&self) -> PathBuf {
+        let dir = self.config.effective_projects_dir();
+        if std::fs::create_dir_all(&dir).is_ok() {
+            dir
+        } else {
+            self.paths.projects_dir.clone()
+        }
+    }
+
+    /// Scans the shared default projects folder for `.dmproj` bundles (including files
+    /// created externally by `MosynMCP.exe`) and refreshes the Dashboard index.
+    pub fn refresh_projects_from_disk(&mut self, notify: bool) {
+        let dir = ensure_default_projects_dir(Some(&self.config.default_projects_dir))
+            .unwrap_or_else(|_| self.paths.projects_dir.clone());
+        let scanned = scan_projects_dir(&dir);
+
+        let before = self.index.projects.clone();
+        // Drop stale entries that were inside the scanned folder and have been deleted/moved.
+        self.index.projects.retain(|p| {
+            if p.file_path.starts_with(&dir) {
+                p.file_path.is_file()
+            } else {
+                true
+            }
+        });
+        let count = scanned.len();
+        for summary in scanned {
+            self.index
+                .projects
+                .retain(|p| p.file_path != summary.file_path && p.id != summary.id);
+            self.index.projects.push(summary);
+        }
+        self.index.sort_by_modified_desc();
+
+        if self.index.projects != before {
+            let _ = self.index.save(&self.paths.index_file);
+        }
+        if notify {
+            self.status_message = format!("Refreshed: {count} project(s) in {}", dir.display());
+        }
+    }
+
+    /// Opens the OS file picker (`*.dmproj`) starting at the shared default projects folder.
+    pub fn open_project_dialog(&mut self) {
+        let dir = self.effective_projects_dir();
+        if let Some(path) = rfd::FileDialog::new()
+            .set_directory(&dir)
+            .add_filter("Mosyn Project", &["dmproj"])
+            .pick_file()
+        {
+            self.open_bundle_path(&path);
+        }
+    }
+
+    /// Opens the shared default projects folder in the OS file manager.
+    pub fn open_projects_folder(&mut self) {
+        let dir = self.effective_projects_dir();
+        #[cfg(target_os = "windows")]
+        let res = dm_media::hidden_command("explorer").arg(&dir).spawn();
+        #[cfg(target_os = "macos")]
+        let res = dm_media::hidden_command("open").arg(&dir).spawn();
+        #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+        let res = dm_media::hidden_command("xdg-open").arg(&dir).spawn();
+
+        match res {
+            Ok(_) => {
+                self.status_message = format!("Opened folder {}", dir.display());
+            }
+            Err(e) => {
+                self.status_message = format!("Could not open folder: {e}");
+            }
         }
     }
 
@@ -611,8 +688,7 @@ impl EditorController {
         scene.elements.push(starter);
 
         let bundle_path = self
-            .paths
-            .projects_dir
+            .effective_projects_dir()
             .join(format!("{}.dmproj", scene.id.simple()));
         if let Err(e) = save_bundle(&bundle_path, &scene, &BTreeMap::new()) {
             self.status_message = format!("Failed to create project: {e}");
@@ -622,6 +698,9 @@ impl EditorController {
         self.index
             .upsert(ProjectSummary::from_scene(&scene, bundle_path.clone(), size));
         let _ = self.index.save(&self.paths.index_file);
+        self.config
+            .push_recent_project(bundle_path.display().to_string());
+        self.save_config();
 
         self.scene = scene;
         self.active_bundle_path = Some(bundle_path.clone());
@@ -660,6 +739,9 @@ impl EditorController {
                 self.active_assets = loaded.assets;
                 self.active_bundle_path = Some(summary.file_path.clone());
                 self.record_bundle_stamp(&summary.file_path);
+                self.config
+                    .push_recent_project(summary.file_path.display().to_string());
+                self.save_config();
                 self.refresh_missing_media();
                 self.undo.clear();
                 self.selected_keyframe = None;
@@ -689,8 +771,7 @@ impl EditorController {
         self.scene.modified_epoch_ms = Self::now_epoch_ms();
         let bundled = collect_bundled_fonts(&self.scene, &self.font_manager, &mut self.active_assets);
         let path = self.active_bundle_path.clone().unwrap_or_else(|| {
-            self.paths
-                .projects_dir
+            self.effective_projects_dir()
                 .join(format!("{}.dmproj", self.scene.id.simple()))
         });
         match save_bundle(&path, &self.scene, &self.active_assets) {
@@ -704,6 +785,8 @@ impl EditorController {
                 }
                 self.active_bundle_path = Some(path.clone());
                 self.record_bundle_stamp(&path);
+                self.config.push_recent_project(path.display().to_string());
+                self.save_config();
                 self.undo.mark_saved();
                 clear_autosave(&self.autosave_dir);
                 self.autosave_dirty_since = None;
@@ -756,6 +839,8 @@ impl EditorController {
                 self.active_assets = loaded.assets;
                 self.active_bundle_path = Some(path.to_path_buf());
                 self.record_bundle_stamp(path);
+                self.config.push_recent_project(path.display().to_string());
+                self.save_config();
                 self.refresh_missing_media();
                 self.undo.clear();
                 self.selected_keyframe = None;

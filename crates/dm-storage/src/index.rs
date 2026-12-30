@@ -169,3 +169,42 @@ impl ProjectIndex {
             .sort_by(|a, b| b.modified_epoch_ms.cmp(&a.modified_epoch_ms));
     }
 }
+
+/// Scans `dir` for `*.dmproj` bundles and returns summaries sorted from most recently
+/// modified to oldest. Corrupt or unreadable bundles are skipped safely.
+pub fn scan_projects_dir(dir: &Path) -> Vec<ProjectSummary> {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let is_dmproj = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("dmproj"));
+        if !is_dmproj {
+            continue;
+        }
+        let Ok(loaded) = load_bundle(&path) else {
+            continue;
+        };
+        let meta = fs::metadata(&path).ok();
+        let file_size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+        let disk_mtime_ms = meta
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let mut summary = ProjectSummary::from_scene(&loaded.scene, path, file_size);
+        if disk_mtime_ms > summary.modified_epoch_ms {
+            summary.modified_epoch_ms = disk_mtime_ms;
+        }
+        out.push(summary);
+    }
+    out.sort_by(|a, b| b.modified_epoch_ms.cmp(&a.modified_epoch_ms));
+    out
+}

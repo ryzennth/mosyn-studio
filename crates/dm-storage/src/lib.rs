@@ -26,8 +26,9 @@ pub use bundle::{
 };
 pub use cache::CacheManager;
 pub use config::{
-    migrate_legacy_roots, AppConfig, AppPaths, AudioResampler, PreviewScale, ThumbBoundsMode,
-    UiTheme,
+    default_projects_dir, ensure_default_projects_dir, migrate_legacy_roots,
+    resolve_default_projects_dir, AppConfig, AppPaths, AudioResampler, PreviewScale,
+    ThumbBoundsMode, UiTheme,
 };
 pub use effect_registry::{
     list_effect_presets, list_local_elements, load_effect_preset, save_effect_preset,
@@ -38,7 +39,7 @@ pub use font_manager::{
     collect_bundled_fonts, restore_bundled_fonts, validate_font_bytes, FontCategory, FontEntry,
     FontManager, BUNDLED_FONTS_PREFIX,
 };
-pub use index::{ProjectIndex, ProjectSummary};
+pub use index::{scan_projects_dir, ProjectIndex, ProjectSummary};
 pub use platform::{FileDialogProvider, NoopFileDialogProvider};
 pub use portable::{
     collect_assets_into_dir, find_missing_media, relink_media_path, resolve_media_path,

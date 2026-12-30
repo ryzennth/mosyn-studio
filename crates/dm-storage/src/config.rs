@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use directories::ProjectDirs;
+use directories::{ProjectDirs, UserDirs};
 use serde::{Deserialize, Serialize};
 
 use crate::atomic::atomic_write_bytes;
@@ -94,6 +94,10 @@ pub struct AppConfig {
     pub favorite_fonts: Vec<String>,
     /// Optional user-provided Pexels API key (stored locally, never logged or hardcoded).
     pub pexels_api_key: String,
+    /// Optional custom default projects directory (empty = `<Documents>/Mosyn Studio/Projects`).
+    pub default_projects_dir: String,
+    /// Recently opened `.dmproj` file paths (most recent first, capped at [`Self::MAX_RECENT_PROJECTS`]).
+    pub recent_projects: Vec<String>,
 }
 
 impl Default for AppConfig {
@@ -116,11 +120,14 @@ impl Default for AppConfig {
             recent_fonts: Vec::new(),
             favorite_fonts: Vec::new(),
             pexels_api_key: String::new(),
+            default_projects_dir: String::new(),
+            recent_projects: Vec::new(),
         }
     }
 }
 
 impl AppConfig {
+    pub const MAX_RECENT_PROJECTS: usize = 10;
     /// Loads `AppConfig` from `path`; returns [`Self::default`] when the file does not exist yet.
     pub fn load(path: &Path) -> Result<Self, StorageError> {
         if !path.exists() {
@@ -188,6 +195,70 @@ impl AppConfig {
             true
         }
     }
+
+    /// Returns the effective default projects directory (configured override or shared Documents path).
+    pub fn effective_projects_dir(&self) -> PathBuf {
+        resolve_default_projects_dir(Some(&self.default_projects_dir))
+    }
+
+    /// Records a `.dmproj` path at the front of `recent_projects` (deduplicated, capped at 10).
+    pub fn push_recent_project(&mut self, project_path: impl Into<String>) {
+        let p = project_path.into();
+        let trimmed = p.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let key = trimmed.to_ascii_lowercase();
+        self.recent_projects
+            .retain(|existing| existing.to_ascii_lowercase() != key);
+        self.recent_projects.insert(0, trimmed.to_string());
+        self.recent_projects.truncate(Self::MAX_RECENT_PROJECTS);
+    }
+
+    /// Removes a path from `recent_projects`.
+    pub fn remove_recent_project(&mut self, project_path: &str) {
+        let key = project_path.trim().to_ascii_lowercase();
+        self.recent_projects
+            .retain(|existing| existing.to_ascii_lowercase() != key);
+    }
+}
+
+/// Returns the shared OS default projects directory (`<Documents>/Mosyn Studio/Projects`).
+pub fn default_projects_dir() -> PathBuf {
+    if let Some(user_dirs) = UserDirs::new() {
+        if let Some(docs) = user_dirs.document_dir() {
+            return docs.join("Mosyn Studio").join("Projects");
+        }
+    }
+    if let Some(proj_dirs) = ProjectDirs::from("studio", "", "Mosyn") {
+        return proj_dirs.data_local_dir().join("projects");
+    }
+    std::env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join("Mosyn Studio")
+        .join("Projects")
+}
+
+/// Resolves the active projects directory from an optional user setting, falling back
+/// to [`default_projects_dir`] when unset or blank.
+pub fn resolve_default_projects_dir(configured: Option<&str>) -> PathBuf {
+    if let Some(raw) = configured {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    default_projects_dir()
+}
+
+/// Resolves and ensures the shared default projects directory exists on disk.
+pub fn ensure_default_projects_dir(configured: Option<&str>) -> Result<PathBuf, StorageError> {
+    let dir = resolve_default_projects_dir(configured);
+    fs::create_dir_all(&dir).map_err(|source| StorageError::Io {
+        path: dir.clone(),
+        source,
+    })?;
+    Ok(dir)
 }
 
 /// Platform-appropriate local paths for config, projects, and cache.

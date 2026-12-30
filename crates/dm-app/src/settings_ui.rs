@@ -107,6 +107,50 @@ pub fn show_settings_dialog(ctrl: &mut EditorController, ctx: &egui::Context) {
                 });
 
             ui.separator();
+            let mut projects_dir_changed = false;
+            let default_dir_hint = dm_storage::default_projects_dir().display().to_string();
+            ui.horizontal(|ui| {
+                ui.label(icons::glyph_colored(code::FOLDER_OPEN, 13.5, pal.accent));
+                ui.strong("Default Projects Folder");
+            });
+            ui.horizontal(|ui| {
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut ctrl.config.default_projects_dir)
+                        .hint_text(&default_dir_hint)
+                        .desired_width(250.0),
+                );
+                if resp.changed() {
+                    dirty = true;
+                    projects_dir_changed = true;
+                }
+                if ui.button("Browse…").clicked() {
+                    if let Some(folder) = rfd::FileDialog::new()
+                        .set_directory(ctrl.effective_projects_dir())
+                        .pick_folder()
+                    {
+                        ctrl.config.default_projects_dir = folder.display().to_string();
+                        dirty = true;
+                        projects_dir_changed = true;
+                    }
+                }
+                if !ctrl.config.default_projects_dir.is_empty() && ui.button("Reset").clicked() {
+                    ctrl.config.default_projects_dir.clear();
+                    dirty = true;
+                    projects_dir_changed = true;
+                }
+            });
+            ui.label(
+                RichText::new(format!(
+                    "Shared by Mosyn Studio and MosynMCP. Empty uses: {default_dir_hint}"
+                ))
+                .small()
+                .color(pal.text_muted),
+            );
+            if projects_dir_changed {
+                ctrl.refresh_projects_from_disk(false);
+            }
+
+            ui.separator();
             ui.horizontal(|ui| {
                 ui.label(icons::glyph_colored(code::IMAGE, 13.5, pal.accent));
                 ui.strong("Stock Media (Pexels API Key)");
@@ -264,6 +308,7 @@ pub fn show_about_dialog(
             ui.monospace("J / K / L    Reverse / Pause / Forward");
             ui.monospace("Left / Right Step 1 frame");
             ui.monospace("Ctrl+Z / Y   Undo / Redo");
+            ui.monospace("Ctrl+O       Open .dmproj project");
             ui.monospace("Ctrl+S       Save .dmproj bundle");
             ui.monospace("Ctrl+D       Duplicate layer");
             ui.monospace("Delete       Delete selected KF / layer");

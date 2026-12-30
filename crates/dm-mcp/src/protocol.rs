@@ -19,7 +19,7 @@ pub fn tool_definitions() -> Value {
                     "duration_ms": { "type": "integer", "minimum": 100, "maximum": 86400000, "default": 10000 },
                     "background": { "type": "string", "description": "Background color (#RRGGBB, #RRGGBBAA, or rgba(r,g,b,a)).", "default": "#000000FF" },
                     "auto_duration": { "type": "boolean", "default": true },
-                    "save_path": { "type": "string", "description": "Optional .dmproj output path." },
+                    "save_path": { "type": "string", "description": "Optional .dmproj output path. When --root is unset, relative filenames or omitting save_path automatically save into the shared default projects folder (<Documents>/Mosyn Studio/Projects)." },
                     "auto_save": { "type": "boolean", "description": "Automatically atomic-save mutations to save_path for Live Sync (default: true, or MOSYN_AUTO_SAVE env)." },
                     "overwrite": { "type": "boolean", "default": false }
                 },
@@ -44,7 +44,7 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Optional target .dmproj path (defaults to currently open project path)." },
+                    "path": { "type": "string", "description": "Optional target .dmproj path (defaults to active bundle path, or shared default projects folder when --root is unset)." },
                     "overwrite": { "type": "boolean", "default": false }
                 }
             }

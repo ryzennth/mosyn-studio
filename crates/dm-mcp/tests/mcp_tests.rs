@@ -1333,3 +1333,101 @@ fn mcp_set_camera_and_grouped_parent_id_with_cycle_check() {
     assert!((w_xml.cols[3][0] - 100.0).abs() < 1e-3);
     assert!((w_xml.cols[3][1] - 50.0).abs() < 1e-3);
 }
+
+#[test]
+fn mcp_unrestricted_relative_and_omitted_project_paths_use_default_dir() {
+    let dir = TempDir::new().unwrap();
+    let default_dir = dir.path().join("shared_projects");
+
+    let mut server = McpServer::new(PathPolicy::unrestricted());
+    server.set_default_projects_dir(default_dir.clone());
+
+    // 1. create_project without save_path auto-saves into default_dir.
+    let c1 = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "create_project", "arguments": {
+                "title": "My Promo Video"
+            }}
+        }),
+    );
+    assert_eq!(c1["result"]["isError"], false, "c1 failed: {c1}");
+    let c1_json: Value =
+        serde_json::from_str(c1["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let saved1 = std::path::PathBuf::from(c1_json["saved_path"].as_str().unwrap());
+    assert!(saved1.is_file(), "expected auto-saved bundle at {}", saved1.display());
+    assert_eq!(
+        saved1.parent().unwrap().canonicalize().unwrap(),
+        default_dir.canonicalize().unwrap()
+    );
+
+    // 2. create_project with relative filename resolves inside default_dir.
+    let c2 = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "create_project", "arguments": {
+                "title": "Relative Promo",
+                "save_path": "promo_rel.dmproj",
+                "overwrite": true
+            }}
+        }),
+    );
+    assert_eq!(c2["result"]["isError"], false, "c2 failed: {c2}");
+    let c2_json: Value =
+        serde_json::from_str(c2["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let saved2 = std::path::PathBuf::from(c2_json["saved_path"].as_str().unwrap());
+    assert_eq!(
+        saved2.canonicalize().unwrap(),
+        default_dir.join("promo_rel.dmproj").canonicalize().unwrap()
+    );
+
+    // 3. save_project with relative filename also resolves inside default_dir.
+    let s1 = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": { "name": "save_project", "arguments": {
+                "path": "promo_copy.dmproj",
+                "overwrite": true
+            }}
+        }),
+    );
+    assert_eq!(s1["result"]["isError"], false, "s1 failed: {s1}");
+    let s1_json: Value =
+        serde_json::from_str(s1["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let saved_copy = std::path::PathBuf::from(s1_json["saved_path"].as_str().unwrap());
+    assert_eq!(
+        saved_copy.canonicalize().unwrap(),
+        default_dir.join("promo_copy.dmproj").canonicalize().unwrap()
+    );
+
+    // 4. Relative traversal still blocked even without --root.
+    let esc = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": { "name": "create_project", "arguments": {
+                "title": "Escape",
+                "save_path": "../escape.dmproj"
+            }}
+        }),
+    );
+    assert_eq!(esc["result"]["isError"], true);
+
+    // 5. open_project with relative filename resolves inside default_dir.
+    let op = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+            "params": { "name": "open_project", "arguments": {
+                "path": "promo_rel.dmproj"
+            }}
+        }),
+    );
+    assert_eq!(op["result"]["isError"], false, "open relative failed: {op}");
+    let op_json: Value =
+        serde_json::from_str(op["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(op_json["scene"]["title"], "Relative Promo");
+}

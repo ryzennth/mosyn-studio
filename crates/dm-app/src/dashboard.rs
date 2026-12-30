@@ -118,6 +118,26 @@ pub fn show_dashboard(
                     }
                     if icons::icon_text_button(
                         ui,
+                        code::FOLDER_OPEN,
+                        "Open Project…",
+                        "Open a .dmproj project file (Ctrl+O)",
+                    )
+                    .clicked()
+                    {
+                        ctrl.open_project_dialog();
+                    }
+                    if icons::icon_button(
+                        ui,
+                        code::REFRESH_CW,
+                        14.5,
+                        "Refresh projects folder (pick up files created by MosynMCP)",
+                    )
+                    .clicked()
+                    {
+                        ctrl.refresh_projects_from_disk(true);
+                    }
+                    if icons::icon_text_button(
+                        ui,
                         code::UPLOAD,
                         "Import XML Template",
                         "Import a Mosyn Studio XML template (.xml)",
@@ -201,7 +221,80 @@ pub fn show_dashboard(
                 }
             }
 
-            // Section header row ("Projects", count pill, Sort dropdown)
+            // Recent Projects strip (up to 10 entries; missing files never crash)
+            if !ctrl.config.recent_projects.is_empty() {
+                let mut open_recent: Option<std::path::PathBuf> = None;
+                let mut remove_recent: Option<String> = None;
+                egui::Frame::new()
+                    .fill(pal.bg_panel)
+                    .stroke(Stroke::new(0.75, pal.border))
+                    .corner_radius(8.0)
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Recent Projects")
+                                    .strong()
+                                    .size(12.5)
+                                    .color(pal.text_secondary),
+                            );
+                            ui.add_space(6.0);
+                            egui::ScrollArea::horizontal()
+                                .id_salt("dash_recent_projects")
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        for raw in &ctrl.config.recent_projects {
+                                            let path = std::path::PathBuf::from(raw);
+                                            let exists = path.is_file();
+                                            let label = path
+                                                .file_stem()
+                                                .and_then(|s| s.to_str())
+                                                .unwrap_or(raw.as_str());
+                                            let display = if exists {
+                                                label.to_string()
+                                            } else {
+                                                format!("{label} (missing)")
+                                            };
+                                            let btn = egui::Button::new(
+                                                RichText::new(display).size(12.0).color(if exists {
+                                                    pal.text_primary
+                                                } else {
+                                                    pal.text_muted
+                                                }),
+                                            )
+                                            .corner_radius(5.0);
+                                            let resp = ui
+                                                .add(btn)
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                .on_hover_text(if exists {
+                                                    raw.clone()
+                                                } else {
+                                                    format!("File not found: {raw} (click to remove from recent)")
+                                                });
+                                            if resp.clicked() {
+                                                if exists {
+                                                    open_recent = Some(path);
+                                                } else {
+                                                    remove_recent = Some(raw.clone());
+                                                }
+                                            }
+                                        }
+                                    });
+                                });
+                        });
+                    });
+                if let Some(p) = open_recent {
+                    ctrl.open_bundle_path(&p);
+                } else if let Some(missing) = remove_recent {
+                    ctrl.config.remove_recent_project(&missing);
+                    ctrl.save_config();
+                    ctrl.status_message = "Removed missing project from Recent Projects".to_string();
+                }
+                ui.add_space(12.0);
+            }
+
+            // Section header row ("Projects", count pill, Open Folder, Sort dropdown)
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("Projects")
@@ -223,6 +316,15 @@ pub fn show_dashboard(
                         );
                     });
 
+                ui.add_space(8.0);
+                let active_dir = ctrl.effective_projects_dir();
+                ui.label(
+                    RichText::new(active_dir.display().to_string())
+                        .small()
+                        .color(pal.text_muted),
+                )
+                .on_hover_text("Shared default folder for Mosyn Studio and MosynMCP (change in Settings)");
+
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let sort_label = match ctrl.dashboard_sort {
                         DashboardSort::Recent => "Sort: Recent",
@@ -242,6 +344,16 @@ pub fn show_dashboard(
                                 "Name (A–Z)",
                             );
                         });
+                    if icons::icon_text_button(
+                        ui,
+                        code::FOLDER_OPEN,
+                        "Open Projects Folder",
+                        "Open the shared default projects folder in Explorer",
+                    )
+                    .clicked()
+                    {
+                        ctrl.open_projects_folder();
+                    }
                 });
             });
 

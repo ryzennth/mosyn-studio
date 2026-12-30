@@ -34,10 +34,16 @@ impl MotionApp {
         let mut ctrl = EditorController::load_or_default();
         if let Some(arg_path) = std::env::args_os().nth(1) {
             let p = std::path::PathBuf::from(arg_path);
-            if p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("dmproj"))
-                && p.is_file()
-            {
-                ctrl.open_bundle_path(&p);
+            let is_dmproj = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("dmproj"));
+            if is_dmproj {
+                if p.is_file() {
+                    ctrl.open_bundle_path(&p);
+                } else {
+                    ctrl.status_message = format!("Project file not found: {}", p.display());
+                }
             }
         }
         let gpu_bridge = cc
@@ -112,6 +118,16 @@ impl MotionApp {
                 self.ctrl.deselect_layer();
                 return;
             }
+        }
+        // Ctrl+O opens a .dmproj file from either Dashboard or Editor when not typing in an input.
+        if !ctx.egui_wants_keyboard_input()
+            && !self.ctrl.effect_browser_open
+            && !self.ctrl.font_browser_open
+            && !self.ctrl.stock_media_open
+            && ctx.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::O))
+        {
+            self.ctrl.open_project_dialog();
+            return;
         }
         if self.ctrl.screen != Screen::Editor
             || self.ctrl.effect_browser_open
@@ -197,9 +213,6 @@ impl MotionApp {
     }
 
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
-        if self.ctrl.screen != Screen::Editor {
-            return;
-        }
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         for file in dropped {
             let p = file.path();
@@ -207,6 +220,13 @@ impl MotionApp {
                 .extension()
                 .and_then(|e| e.to_str())
                 .map(|s| s.to_ascii_lowercase());
+            if ext.as_deref() == Some("dmproj") {
+                self.ctrl.open_bundle_path(p);
+                continue;
+            }
+            if self.ctrl.screen != Screen::Editor {
+                continue;
+            }
             if matches!(ext.as_deref(), Some("ttf" | "otf")) {
                 match self.ctrl.font_manager.import_font(p) {
                     Ok(entry) => {
@@ -243,6 +263,7 @@ impl MotionApp {
                         self.ctrl.is_playing = false;
                         self.ctrl.audio_clock.set_playing(false);
                         self.ctrl.header_renaming = false;
+                        self.ctrl.refresh_projects_from_disk(false);
                         self.ctrl.screen = Screen::Dashboard;
                     }
                     if let Some(tex) = &self.app_icon_tex {
@@ -330,6 +351,11 @@ impl MotionApp {
                             self.ctrl.perform_redo();
                         }
                     });
+                    if icons::icon_button(ui, code::FOLDER_OPEN, 14.0, "Open Project... (Ctrl+O)")
+                        .clicked()
+                    {
+                        self.ctrl.open_project_dialog();
+                    }
                     if icons::icon_button(ui, code::SAVE, 14.0, "Save Project (Ctrl+S)").clicked() {
                         self.ctrl.save_current_project();
                     }

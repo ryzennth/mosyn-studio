@@ -21,9 +21,9 @@ use dm_media::{
 };
 use dm_render::{measure_text_metrics, OffscreenRenderer};
 use dm_storage::{
-    collect_assets_into_dir, collect_bundled_fonts, export_scene_to_xml, import_scene_from_xml,
-    load_bundle, load_xml_template, restore_bundled_fonts, save_bundle, save_xml_template,
-    AppPaths, EffectRegistry, FontManager, BUNDLED_FONTS_PREFIX,
+    collect_assets_into_dir, collect_bundled_fonts, default_projects_dir, export_scene_to_xml,
+    import_scene_from_xml, load_bundle, load_xml_template, restore_bundled_fonts, save_bundle,
+    save_xml_template, AppConfig, AppPaths, EffectRegistry, FontManager, BUNDLED_FONTS_PREFIX,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -46,6 +46,7 @@ pub struct McpServer {
     media_loader: SceneMediaLoader,
     policy: PathPolicy,
     auto_save: bool,
+    default_projects_dir_override: Option<PathBuf>,
 }
 
 impl McpServer {
@@ -64,6 +65,63 @@ impl McpServer {
             media_loader: SceneMediaLoader::default(),
             policy,
             auto_save,
+            default_projects_dir_override: None,
+        }
+    }
+
+    pub fn set_default_projects_dir(&mut self, dir: PathBuf) {
+        self.default_projects_dir_override = Some(dir);
+    }
+
+    fn resolved_default_projects_dir(&self) -> Result<PathBuf, McpError> {
+        let dir = if let Some(ref custom) = self.default_projects_dir_override {
+            custom.clone()
+        } else {
+            load_shared_default_projects_dir()
+        };
+        std::fs::create_dir_all(&dir)?;
+        Ok(dir)
+    }
+
+    fn resolve_project_write_path(
+        &self,
+        raw_path: Option<&str>,
+        fallback_title: &str,
+        overwrite: bool,
+        same_as_active: Option<&Path>,
+    ) -> Result<Option<PathBuf>, McpError> {
+        match raw_path {
+            Some(raw) => {
+                let candidate = Path::new(raw);
+                if self.policy.allowed_root().is_none() && !candidate.is_absolute() {
+                    let default_dir = self.resolved_default_projects_dir()?;
+                    let rel_policy = PathPolicy::confined_to(&default_dir)?;
+                    let target = rel_policy.validate_write_path(
+                        raw,
+                        &["dmproj"],
+                        overwrite,
+                        same_as_active,
+                    )?;
+                    Ok(Some(target))
+                } else {
+                    let target = self.policy.validate_write_path(
+                        raw,
+                        &["dmproj"],
+                        overwrite,
+                        same_as_active,
+                    )?;
+                    Ok(Some(target))
+                }
+            }
+            None => {
+                if self.policy.allowed_root().is_none() {
+                    let default_dir = self.resolved_default_projects_dir()?;
+                    let target = unique_project_bundle_path(&default_dir, fallback_title);
+                    Ok(Some(target))
+                } else {
+                    Ok(None)
+                }
+            }
         }
     }
 
@@ -311,15 +369,15 @@ impl McpServer {
         scene.modified_epoch_ms = now_epoch_ms();
 
         let overwrite = opt_bool(args, "overwrite").unwrap_or(false);
-        let saved_path = if let Some(raw_path) = opt_str(args, "save_path") {
-            let target = self
-                .policy
-                .validate_write_path(raw_path, &["dmproj"], overwrite, None)?;
-            save_bundle(&target, &scene, &BTreeMap::new())?;
-            Some(target)
-        } else {
-            None
-        };
+        let saved_path = self.resolve_project_write_path(
+            opt_str(args, "save_path"),
+            title,
+            overwrite,
+            None,
+        )?;
+        if let Some(ref target) = saved_path {
+            save_bundle(target, &scene, &BTreeMap::new())?;
+        }
 
         if let Some(a) = opt_bool(args, "auto_save") {
             self.auto_save = a;
@@ -344,7 +402,18 @@ impl McpServer {
 
     fn tool_open_project(&mut self, args: &Value) -> Result<Value, McpError> {
         let raw_path = req_str(args, "path")?;
-        let path = self.policy.validate_path(raw_path, &["dmproj"])?;
+        let path = if self.policy.allowed_root().is_none() && !Path::new(raw_path).is_absolute() {
+            let default_dir = self.resolved_default_projects_dir()?;
+            let rel_policy = PathPolicy::confined_to(&default_dir)?;
+            let in_default = rel_policy.validate_path(raw_path, &["dmproj"])?;
+            if in_default.exists() {
+                in_default
+            } else {
+                self.policy.validate_path(raw_path, &["dmproj"])?
+            }
+        } else {
+            self.policy.validate_path(raw_path, &["dmproj"])?
+        };
         let loaded = load_bundle(&path)?;
         let restored = restore_bundled_fonts(&loaded.assets, &mut self.font_manager);
         if let Some(a) = opt_bool(args, "auto_save") {
@@ -365,15 +434,25 @@ impl McpServer {
 
     fn tool_save_project(&mut self, args: &Value) -> Result<Value, McpError> {
         let overwrite = opt_bool(args, "overwrite").unwrap_or(false);
+        let fallback_title = self
+            .scene
+            .as_ref()
+            .map(|s| s.title.clone())
+            .ok_or(McpError::NoProjectLoaded)?;
         let target = if let Some(raw_path) = opt_str(args, "path") {
-            self.policy.validate_write_path(
-                raw_path,
-                &["dmproj"],
+            self.resolve_project_write_path(
+                Some(raw_path),
+                &fallback_title,
                 overwrite,
                 self.active_bundle_path.as_deref(),
             )?
+            .ok_or_else(|| bad_arg("path", "failed to resolve output path"))?
         } else if let Some(active) = &self.active_bundle_path {
             active.clone()
+        } else if let Some(auto_target) =
+            self.resolve_project_write_path(None, &fallback_title, overwrite, None)?
+        {
+            auto_target
         } else {
             return Err(bad_arg(
                 "path",
@@ -2341,6 +2420,50 @@ fn read_auto_save_env() -> bool {
         Ok(v) => !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"),
         Err(_) => true,
     }
+}
+
+fn load_shared_default_projects_dir() -> PathBuf {
+    if let Ok(paths) = AppPaths::resolve() {
+        if let Ok(cfg) = AppConfig::load(&paths.config_file) {
+            return cfg.effective_projects_dir();
+        }
+    }
+    default_projects_dir()
+}
+
+fn slugify_project_stem(title: &str) -> String {
+    let mut out = String::new();
+    let mut last_sep = false;
+    for ch in title.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            last_sep = false;
+        } else if (ch == ' ' || ch == '-' || ch == '_') && !out.is_empty() && !last_sep {
+            out.push('_');
+            last_sep = true;
+        }
+    }
+    let trimmed = out.trim_matches('_');
+    if trimmed.is_empty() {
+        "untitled_project".to_string()
+    } else {
+        trimmed.chars().take(64).collect()
+    }
+}
+
+fn unique_project_bundle_path(dir: &Path, title: &str) -> PathBuf {
+    let stem = slugify_project_stem(title);
+    let first = dir.join(format!("{stem}.dmproj"));
+    if !first.exists() {
+        return first;
+    }
+    for n in 2..10_000 {
+        let candidate = dir.join(format!("{stem}_{n}.dmproj"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    dir.join(format!("{stem}_{}.dmproj", now_epoch_ms()))
 }
 
 fn now_epoch_ms() -> i64 {
