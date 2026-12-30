@@ -414,7 +414,7 @@ pub fn show_canvas(
     painter.rect_filled(canvas_rect, 0.0, pal.bg_deep);
 
     // Render scene via zero-copy GPU texture.
-    let quality_scale = if ctrl.config.low_quality_preview { 0.5 } else { 1.0 };
+    let quality_scale = ctrl.config.preview_scale.factor();
     let render_w = (scene_w * fit_scale * quality_scale).clamp(160.0, 1280.0) as u32;
     let render_h = (scene_h * fit_scale * quality_scale).clamp(90.0, 720.0) as u32;
 
@@ -554,10 +554,11 @@ pub fn show_canvas(
                     let world_rot_rad = (px.y - p0.y).atan2(px.x - p0.x);
 
                     let ptr_latest = ui.input(|i| i.pointer.latest_pos());
+                    let handle_thresh = if ctrl.config.touch_friendly_targets { 22.0 } else { 10.0 };
                     if let Some(p) = ptr_latest {
-                        if (p - rot_handle).length() <= 11.0
-                            || corners.iter().any(|c| (p - *c).length() <= 10.0)
-                            || edges.iter().any(|e| (p - *e).length() <= 10.0)
+                        if (p - rot_handle).length() <= handle_thresh + 1.0
+                            || corners.iter().any(|c| (p - *c).length() <= handle_thresh)
+                            || edges.iter().any(|e| (p - *e).length() <= handle_thresh)
                         {
                             handle_hovered_or_active = true;
                         }

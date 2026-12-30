@@ -149,6 +149,42 @@ pub fn show_dashboard(
                 .inner_margin(egui::Margin::symmetric(28, 22)),
         )
         .show(ui, |ui| {
+            // Optional lightweight crash-recovery banner
+            if let Some(meta) = ctrl.pending_recovery.clone() {
+                egui::Frame::new()
+                    .fill(pal.accent_soft)
+                    .stroke(Stroke::new(1.0, pal.accent))
+                    .corner_radius(6.0)
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Recovery snapshot found for '{}'",
+                                    meta.scene_title
+                                ))
+                                .strong()
+                                .color(pal.text_primary),
+                            );
+                            if icons::primary_icon_button(
+                                ui,
+                                code::ROTATE_CCW,
+                                "Recover",
+                                pal.accent_fill,
+                                "Restore unsaved work from recovery snapshot",
+                            )
+                            .clicked()
+                            {
+                                ctrl.recover_autosave();
+                            }
+                            if ui.button("Discard").clicked() {
+                                ctrl.discard_autosave();
+                            }
+                        });
+                    });
+                ui.add_space(12.0);
+            }
+
             let mut filtered: Vec<_> = ctrl
                 .index
                 .search(&ctrl.dashboard_search)

@@ -15,9 +15,12 @@ use dm_media::{
     ExportHandle, ExportProgress,
 };
 use dm_storage::{
-    collect_bundled_fonts, list_effect_presets, load_bundle, load_xml_template,
-    restore_bundled_fonts, save_bundle, save_xml_template, AppConfig, AppPaths, CacheManager,
-    EffectRegistry, FontManager, ProjectIndex, ProjectSummary,
+    clear_autosave, collect_assets_into_dir, collect_bundled_fonts, find_missing_media,
+    list_effect_presets, load_bundle, load_latest_autosave, load_xml_template,
+    peek_autosave_metadata, relink_media_path, resolve_autosave_dir, restore_bundled_fonts,
+    save_bundle, save_xml_template, write_autosave_snapshot, AppConfig, AppPaths,
+    AutosaveMetadata, CacheManager, EffectRegistry, FontManager, MissingMediaRef, ProjectIndex,
+    ProjectSummary,
 };
 use uuid::Uuid;
 
@@ -395,6 +398,13 @@ pub struct EditorController {
     pub live_sync_next_poll: Option<std::time::Instant>,
     pub live_sync_pending_since: Option<std::time::Instant>,
     pub live_sync_flash_until: Option<std::time::Instant>,
+    pub inspector_collapsed: bool,
+    pub timeline_collapsed: bool,
+    pub autosave_dir: PathBuf,
+    pub autosave_dirty_since: Option<std::time::Instant>,
+    pub autosave_last_saved: Option<std::time::Instant>,
+    pub pending_recovery: Option<AutosaveMetadata>,
+    pub missing_media: Vec<MissingMediaRef>,
 }
 
 impl EditorController {
@@ -438,6 +448,9 @@ impl EditorController {
         let effect_registry = discover_effect_registry();
         let saved_presets = list_effect_presets(&presets_dir).unwrap_or_default();
         let max_undo = config.max_undo_depth.max(20);
+        let autosave_dir = resolve_autosave_dir()
+            .unwrap_or_else(|_| paths.cache_dir.join("autosave"));
+        let pending_recovery = peek_autosave_metadata(&autosave_dir);
 
         let mut demo = Scene::new("Untitled Project", 1920, 1080, 3000, 10_000);
         demo.background = Color::rgba(0.08, 0.09, 0.12, 1.0);
@@ -542,6 +555,13 @@ impl EditorController {
             live_sync_next_poll: None,
             live_sync_pending_since: None,
             live_sync_flash_until: None,
+            inspector_collapsed: false,
+            timeline_collapsed: false,
+            autosave_dir,
+            autosave_dirty_since: None,
+            autosave_last_saved: None,
+            pending_recovery,
+            missing_media: Vec::new(),
         }
     }
 
@@ -640,6 +660,7 @@ impl EditorController {
                 self.active_assets = loaded.assets;
                 self.active_bundle_path = Some(summary.file_path.clone());
                 self.record_bundle_stamp(&summary.file_path);
+                self.refresh_missing_media();
                 self.undo.clear();
                 self.selected_keyframe = None;
                 self.playhead_ms = 0.0;
@@ -684,6 +705,9 @@ impl EditorController {
                 self.active_bundle_path = Some(path.clone());
                 self.record_bundle_stamp(&path);
                 self.undo.mark_saved();
+                clear_autosave(&self.autosave_dir);
+                self.autosave_dirty_since = None;
+                self.autosave_last_saved = Some(std::time::Instant::now());
                 if bundled > 0 {
                     self.status_message = format!("Saved '{}' (+{bundled} bundled font(s))", self.scene.title);
                 } else {
@@ -732,6 +756,7 @@ impl EditorController {
                 self.active_assets = loaded.assets;
                 self.active_bundle_path = Some(path.to_path_buf());
                 self.record_bundle_stamp(path);
+                self.refresh_missing_media();
                 self.undo.clear();
                 self.selected_keyframe = None;
                 self.playhead_ms = 0.0;
@@ -839,6 +864,133 @@ impl EditorController {
     pub fn is_live_sync_flashing(&self) -> bool {
         self.live_sync_flash_until
             .is_some_and(|until| std::time::Instant::now() < until)
+    }
+
+    pub fn refresh_missing_media(&mut self) {
+        let project_dir = self
+            .active_bundle_path
+            .as_deref()
+            .and_then(Path::parent);
+        self.missing_media = find_missing_media(&self.scene, project_dir);
+    }
+
+    pub fn is_media_missing(&self, el_id: ElementId) -> bool {
+        self.missing_media.iter().any(|m| m.element_id == el_id)
+    }
+
+    /// Periodically writes a crash-recovery snapshot (debounced 45s while dirty) to
+    /// `%LOCALAPPDATA%\Mosyn\autosave\` without overwriting the user's original `.dmproj`.
+    pub fn poll_autosave(&mut self) -> bool {
+        use std::time::{Duration, Instant};
+
+        const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(45);
+        if self.screen != Screen::Editor || !self.undo.is_dirty() {
+            self.autosave_dirty_since = None;
+            return false;
+        }
+        let now = Instant::now();
+        let since = *self.autosave_dirty_since.get_or_insert(now);
+        if now.duration_since(since) < AUTOSAVE_INTERVAL {
+            return false;
+        }
+        if let Some(last) = self.autosave_last_saved {
+            if now.duration_since(last) < AUTOSAVE_INTERVAL {
+                return false;
+            }
+        }
+        let ts = Self::now_epoch_ms();
+        let ok = write_autosave_snapshot(
+            &self.autosave_dir,
+            &self.scene,
+            &self.active_assets,
+            self.active_bundle_path.as_deref(),
+            ts,
+        )
+        .is_ok();
+        if ok {
+            self.autosave_last_saved = Some(now);
+            self.autosave_dirty_since = None;
+            self.status_message = "Auto-saved recovery snapshot".to_string();
+        }
+        ok
+    }
+
+    pub fn recover_autosave(&mut self) {
+        if let Some((meta, loaded)) = load_latest_autosave(&self.autosave_dir) {
+            let restored = restore_bundled_fonts(&loaded.assets, &mut self.font_manager);
+            self.group_nav_stack.clear();
+            self.selected_elements = loaded.scene.elements.first().map(|e| vec![e.id]).unwrap_or_default();
+            self.selection_anchor = self.primary_selection();
+            self.scene = loaded.scene;
+            self.active_assets = loaded.assets;
+            self.active_bundle_path = meta.original_bundle_path;
+            if let Some(p) = self.active_bundle_path.clone() {
+                self.record_bundle_stamp(&p);
+            }
+            self.refresh_missing_media();
+            self.undo.clear();
+            self.playhead_ms = 0.0;
+            self.screen = Screen::Editor;
+            self.pending_recovery = None;
+            clear_autosave(&self.autosave_dir);
+            self.status_message = if restored > 0 {
+                format!("Recovered '{}' (+{restored} font(s)) — save to keep changes", self.scene.title)
+            } else {
+                format!("Recovered '{}' — press Ctrl+S to save", self.scene.title)
+            };
+        } else {
+            self.discard_autosave();
+        }
+    }
+
+    pub fn discard_autosave(&mut self) {
+        clear_autosave(&self.autosave_dir);
+        self.pending_recovery = None;
+        self.status_message = "Discarded recovery snapshot".to_string();
+    }
+
+    /// Copies all external media & imported fonts used by the scene into `<project_dir>/assets/`
+    /// and rewrites references to clean relative paths (`assets/...`).
+    pub fn collect_assets_into_project(&mut self) {
+        let Some(bundle_path) = self.active_bundle_path.clone() else {
+            self.status_message = "Save the project first before collecting assets".to_string();
+            return;
+        };
+        let Some(project_dir) = bundle_path.parent() else {
+            self.status_message = "Unable to resolve project folder".to_string();
+            return;
+        };
+        let custom_fonts: Vec<PathBuf> = self
+            .font_manager
+            .imported
+            .iter()
+            .map(|f| f.path.clone())
+            .collect();
+        match collect_assets_into_dir(&mut self.scene, project_dir, &custom_fonts) {
+            Ok(report) => {
+                self.refresh_missing_media();
+                self.save_current_project();
+                self.status_message = format!(
+                    "Collected {} media, {} font(s) ({} rewritten, {} missing)",
+                    report.copied_media,
+                    report.copied_fonts,
+                    report.rewritten_refs,
+                    report.skipped_missing.len()
+                );
+            }
+            Err(e) => {
+                self.status_message = format!("Collect assets failed: {e}");
+            }
+        }
+    }
+
+    pub fn relink_missing_media(&mut self, old_path: &str, new_path: &Path) {
+        let new_str = new_path.to_string_lossy().to_string();
+        let updated = relink_media_path(&mut self.scene, old_path, &new_str);
+        self.refresh_missing_media();
+        if updated > 0 {
+            self.status_message = format!("Relinked {updated} reference(s) to '{}'", new_str);
+        }
     }
 
     pub fn export_xml_template_path(&mut self, path: &Path) {

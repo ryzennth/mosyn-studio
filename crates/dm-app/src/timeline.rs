@@ -164,6 +164,29 @@ pub fn show_timeline(ctrl: &mut EditorController, ui: &mut egui::Ui) {
             {
                 ctrl.toggle_mute_selected();
             }
+            if icons::icon_button(ui, code::COPY, 13.0, "Duplicate Selected (Ctrl+D)").clicked() {
+                ctrl.duplicate_selected_layer();
+            }
+            if icons::icon_button(ui, code::TRASH, 13.0, "Delete Selected (Del)").clicked() {
+                ctrl.remove_selected_layer();
+            }
+            if ctrl.selected_elements.len() >= 2 {
+                ui.separator();
+                if icons::icon_button(ui, code::GROUP, 13.0, "Group Selected (Ctrl+G)").clicked() {
+                    ctrl.group_selected(dm_core::GroupMode::Normal);
+                }
+                if icons::icon_button(ui, code::SQUARES_INTERSECT, 13.0, "Mask Group").clicked() {
+                    ctrl.group_selected(dm_core::GroupMode::Mask);
+                }
+                if icons::icon_button(ui, code::SQUARES_EXCLUDE, 13.0, "Exclude Group").clicked() {
+                    ctrl.group_selected(dm_core::GroupMode::Exclude);
+                }
+            } else if ctrl.selected_group_id().is_some() {
+                ui.separator();
+                if icons::icon_button(ui, code::UNGROUP, 13.0, "Ungroup (Ctrl+Shift+G)").clicked() {
+                    ctrl.ungroup_selected();
+                }
+            }
         }
         if let Some(sk) = ctrl.selected_keyframe {
             if ctrl.is_keyframe_context_active(sk.element_id, sk.prop) {
@@ -842,6 +865,23 @@ pub fn show_timeline(ctrl: &mut EditorController, ui: &mut egui::Ui) {
                     egui::StrokeKind::Inside,
                 );
             }
+            if ctrl.is_media_missing(el_snapshot.id) {
+                lane_painter.rect_stroke(
+                    bar_rect,
+                    4.0,
+                    Stroke::new(1.5, pal.danger),
+                    egui::StrokeKind::Inside,
+                );
+                if bar_rect.width() >= 54.0 {
+                    lane_painter.text(
+                        bar_rect.left_center() + Vec2::new(8.0, 0.0),
+                        egui::Align2::LEFT_CENTER,
+                        "Missing",
+                        egui::FontId::proportional(10.0),
+                        pal.danger,
+                    );
+                }
+            }
 
             // Audio waveform peaks
             if let Some(peaks) = ctrl.waveforms.get(&el_snapshot.id) {
@@ -862,8 +902,9 @@ pub fn show_timeline(ctrl: &mut EditorController, ui: &mut egui::Ui) {
                 }
             }
 
-            // Non-overlapping 10px left/right trim handles + inner clip body
-            let handle_w = (bar_rect.width() * 0.35).clamp(4.0, 10.0);
+            // Non-overlapping left/right trim handles (wider in Touch-Friendly mode) + inner clip body
+            let max_trim_w = if ctrl.config.touch_friendly_targets { 20.0 } else { 10.0 };
+            let handle_w = (bar_rect.width() * 0.35).clamp(4.0, max_trim_w);
             let left_h = if left_edge_visible {
                 Rect::from_min_size(bar_rect.min, Vec2::new(handle_w, bar_rect.height()))
                     .intersect(lane_rows_clip)
@@ -1093,7 +1134,8 @@ pub fn show_timeline(ctrl: &mut EditorController, ui: &mut egui::Ui) {
                 continue;
             }
 
-            let kf_hit = Rect::from_center_size(center, Vec2::splat(13.0)).intersect(lane_rows_clip);
+            let kf_hit_sz = if ctrl.config.touch_friendly_targets { 22.0 } else { 13.0 };
+            let kf_hit = Rect::from_center_size(center, Vec2::splat(kf_hit_sz)).intersect(lane_rows_clip);
             if !kf_hit.is_positive() {
                 continue;
             }
@@ -1188,7 +1230,8 @@ pub fn show_timeline(ctrl: &mut EditorController, ui: &mut egui::Ui) {
             if !interactive || ctrl.timeline_drag.is_some() || ctrl.layer_drag.is_some() {
                 continue;
             }
-            let kf_hit = Rect::from_center_size(center, Vec2::splat(13.0)).intersect(lane_rows_clip);
+            let kf_hit_sz = if ctrl.config.touch_friendly_targets { 22.0 } else { 13.0 };
+            let kf_hit = Rect::from_center_size(center, Vec2::splat(kf_hit_sz)).intersect(lane_rows_clip);
             if !kf_hit.is_positive() {
                 continue;
             }

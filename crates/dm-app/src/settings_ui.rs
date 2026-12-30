@@ -35,8 +35,27 @@ pub fn show_settings_dialog(ctrl: &mut EditorController, ctx: &egui::Context) {
                     ui.end_row();
 
                     ui.label("Default Preview");
+                    egui::ComboBox::from_id_salt("set_preview_scale")
+                        .selected_text(ctrl.config.preview_scale.label())
+                        .show_ui(ui, |ui| {
+                            for sc in dm_storage::PreviewScale::ALL {
+                                if ui
+                                    .selectable_value(&mut ctrl.config.preview_scale, sc, sc.label())
+                                    .changed()
+                                {
+                                    ctrl.config.low_quality_preview = sc != dm_storage::PreviewScale::Full;
+                                    dirty = true;
+                                }
+                            }
+                        });
+                    ui.end_row();
+
+                    ui.label("Touch-Friendly Targets");
                     dirty |= ui
-                        .checkbox(&mut ctrl.config.low_quality_preview, "Low-quality draft preview")
+                        .checkbox(
+                            &mut ctrl.config.touch_friendly_targets,
+                            "Enlarge buttons, canvas handles & timeline hitboxes (~40-44px)",
+                        )
                         .changed();
                     ui.end_row();
 

@@ -360,6 +360,16 @@ impl MotionApp {
                             self.ctrl.export_xml_template_path(&p);
                         }
                     }
+                    if icons::icon_button(
+                        ui,
+                        code::BOX,
+                        14.0,
+                        "Collect Assets into Project (copy media/fonts to assets/ and use relative paths)",
+                    )
+                    .clicked()
+                    {
+                        self.ctrl.collect_assets_into_project();
+                    }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
@@ -384,29 +394,56 @@ impl MotionApp {
                             self.ctrl.about_open = true;
                         }
 
-                        // Compact Draft Preview pill toggle
-                        let draft = self.ctrl.config.low_quality_preview;
-                        let mut draft_btn = egui::Button::new(
-                            RichText::new(if draft { "Draft: ON" } else { "Draft" })
-                                .size(11.5)
-                                .color(if draft {
-                                    egui::Color32::WHITE
-                                } else {
-                                    pal.text_muted
-                                }),
-                        )
-                        .min_size(egui::vec2(62.0, 24.0))
-                        .corner_radius(5.0);
-                        if draft {
-                            draft_btn = draft_btn.fill(pal.accent_soft).stroke(Stroke::new(1.0, pal.accent));
-                        }
-                        if ui
-                            .add(draft_btn)
-                            .on_hover_text("Toggle half-resolution draft preview for smoother scrubbing")
-                            .clicked()
-                        {
-                            self.ctrl.config.low_quality_preview = !draft;
+                        // Compact Preview Resolution Scale selector (Full 100% / Half 50% / Quarter 25%)
+                        // Applies ONLY to interactive GPU preview; exports always render Full 100%.
+                        let mut selected_scale = self.ctrl.config.preview_scale;
+                        egui::ComboBox::from_id_salt("topbar_preview_scale")
+                            .width(90.0)
+                            .selected_text(format!("{}%", (selected_scale.factor() * 100.0).round() as u32))
+                            .show_ui(ui, |ui| {
+                                for sc in dm_storage::PreviewScale::ALL {
+                                    ui.selectable_value(&mut selected_scale, sc, sc.label());
+                                }
+                            });
+                        if selected_scale != self.ctrl.config.preview_scale {
+                            self.ctrl.config.preview_scale = selected_scale;
+                            self.ctrl.config.low_quality_preview =
+                                selected_scale != dm_storage::PreviewScale::Full;
                             self.ctrl.save_config();
+                        }
+
+                        // Collapsible Timeline / Inspector toggles (tablet & small-screen friendly)
+                        if icons::icon_toggle(
+                            ui,
+                            code::SLIDERS,
+                            13.0,
+                            !self.ctrl.inspector_collapsed,
+                            pal.accent_fill,
+                            if self.ctrl.inspector_collapsed {
+                                "Show Inspector panel"
+                            } else {
+                                "Collapse Inspector panel"
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.ctrl.inspector_collapsed = !self.ctrl.inspector_collapsed;
+                        }
+                        if icons::icon_toggle(
+                            ui,
+                            code::LAYERS,
+                            13.0,
+                            !self.ctrl.timeline_collapsed,
+                            pal.accent_fill,
+                            if self.ctrl.timeline_collapsed {
+                                "Show Timeline panel"
+                            } else {
+                                "Collapse Timeline panel"
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.ctrl.timeline_collapsed = !self.ctrl.timeline_collapsed;
                         }
 
                         // Compact Live Sync toggle pill (auto-reloads external .dmproj updates)
@@ -507,20 +544,22 @@ impl MotionApp {
         let left_max = (win_w * 0.28).clamp(180.0, 300.0);
         let right_max = (win_w * 0.44).clamp(310.0, 440.0);
 
-        // 3. Bottom Multi-Track Timeline
-        egui::Panel::bottom("editor_timeline")
-            .resizable(true)
-            .default_size(240.0)
-            .size_range(160.0..=420.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(pal.bg_panel)
-                    .inner_margin(egui::Margin::symmetric(8, 6))
-                    .stroke(Stroke::new(0.75, pal.border)),
-            )
-            .show(ui, |ui| {
-                show_timeline(&mut self.ctrl, ui);
-            });
+        // 3. Bottom Multi-Track Timeline (collapsible for tablet / small screens)
+        if !self.ctrl.timeline_collapsed {
+            egui::Panel::bottom("editor_timeline")
+                .resizable(true)
+                .default_size(240.0)
+                .size_range(160.0..=420.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(pal.bg_panel)
+                        .inner_margin(egui::Margin::symmetric(8, 6))
+                        .stroke(Stroke::new(0.75, pal.border)),
+                )
+                .show(ui, |ui| {
+                    show_timeline(&mut self.ctrl, ui);
+                });
+        }
 
         // 4. Left Layers Panel (clamped 180..=300 px)
         egui::Panel::left("editor_layers")
@@ -538,26 +577,87 @@ impl MotionApp {
                 show_layers_panel(&mut self.ctrl, pal, ui);
             });
 
-        // 5. Right Inspector Panel (clamped strictly 310..=440 px)
-        egui::Panel::right("editor_inspector")
-            .resizable(true)
-            .default_size(360.0)
-            .size_range(310.0..=right_max)
-            .frame(
-                egui::Frame::new()
-                    .fill(pal.bg_panel)
-                    .inner_margin(egui::Margin::same(10))
-                    .stroke(Stroke::new(0.75, pal.border)),
-            )
-            .show(ui, |ui| {
-                ui.set_max_width(ui.available_width());
-                show_inspector(&mut self.ctrl, ui);
-            });
+        // 5. Right Inspector Panel (collapsible, clamped strictly 310..=440 px)
+        if !self.ctrl.inspector_collapsed {
+            egui::Panel::right("editor_inspector")
+                .resizable(true)
+                .default_size(360.0)
+                .size_range(310.0..=right_max)
+                .frame(
+                    egui::Frame::new()
+                        .fill(pal.bg_panel)
+                        .inner_margin(egui::Margin::same(10))
+                        .stroke(Stroke::new(0.75, pal.border)),
+                )
+                .show(ui, |ui| {
+                    ui.set_max_width(ui.available_width());
+                    show_inspector(&mut self.ctrl, ui);
+                });
+        }
 
-        // 6. Center GPU Preview Canvas
+        // 6. Center GPU Preview Canvas (+ lightweight Missing Media / Recovery banner)
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(pal.bg_deep))
             .show(ui, |ui| {
+                if let Some(meta) = self.ctrl.pending_recovery.clone() {
+                    egui::Frame::new()
+                        .fill(pal.accent_soft)
+                        .stroke(Stroke::new(1.0, pal.accent))
+                        .inner_margin(egui::Margin::symmetric(10, 5))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!("Recovery available: '{}'", meta.scene_title))
+                                        .small()
+                                        .strong(),
+                                );
+                                if ui.small_button("Recover").clicked() {
+                                    self.ctrl.recover_autosave();
+                                }
+                                if ui.small_button("Discard").clicked() {
+                                    self.ctrl.discard_autosave();
+                                }
+                            });
+                        });
+                }
+                if let Some(first_missing) = self.ctrl.missing_media.first().cloned() {
+                    let count = self.ctrl.missing_media.len();
+                    egui::Frame::new()
+                        .fill(pal.danger_fill.gamma_multiply(0.22))
+                        .stroke(Stroke::new(1.0, pal.danger))
+                        .inner_margin(egui::Margin::symmetric(10, 5))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.colored_label(
+                                    pal.danger,
+                                    format!(
+                                        "Missing Media ({count}): '{}' not found",
+                                        first_missing.element_label
+                                    ),
+                                );
+                                if ui.small_button("Relink").clicked() {
+                                    let dialog = crate::platform::DesktopFileDialogProvider;
+                                    let exts: &[&str] = if first_missing.is_audio {
+                                        &["mp3", "wav", "m4a", "ogg", "flac", "aac"]
+                                    } else {
+                                        &["mp4", "webm", "mov", "png", "jpg", "jpeg", "webp"]
+                                    };
+                                    if let Some(new_path) =
+                                        dm_storage::FileDialogProvider::pick_open_file(
+                                            &dialog,
+                                            "Relink Media",
+                                            exts,
+                                        )
+                                    {
+                                        self.ctrl.relink_missing_media(
+                                            &first_missing.raw_path,
+                                            &new_path,
+                                        );
+                                    }
+                                }
+                            });
+                        });
+                }
                 show_canvas(&mut self.ctrl, self.gpu_bridge.as_mut(), ui);
             });
     }
@@ -574,6 +674,17 @@ impl eframe::App for MotionApp {
         self.handle_shortcuts(&ctx);
         self.handle_dropped_files(&ctx);
         self.advance_playback(&ctx);
+        let _ = self.ctrl.poll_autosave();
+        let target_interact_h = if self.ctrl.config.touch_friendly_targets {
+            40.0
+        } else {
+            22.0
+        };
+        if (ctx.global_style().spacing.interact_size.y - target_interact_h).abs() > 0.5 {
+            ctx.global_style_mut(|s| {
+                s.spacing.interact_size.y = target_interact_h;
+            });
+        }
         if self.ctrl.screen == Screen::Editor
             && self.ctrl.live_sync_enabled
             && self.ctrl.active_bundle_path.is_some()

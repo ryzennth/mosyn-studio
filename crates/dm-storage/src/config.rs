@@ -35,12 +35,51 @@ pub enum AudioResampler {
     SincHigh,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewScale {
+    #[default]
+    Full,
+    Half,
+    Quarter,
+}
+
+impl PreviewScale {
+    pub const ALL: [Self; 3] = [Self::Full, Self::Half, Self::Quarter];
+
+    pub const fn factor(self) -> f32 {
+        match self {
+            Self::Full => 1.0,
+            Self::Half => 0.5,
+            Self::Quarter => 0.25,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Full => "Full 100%",
+            Self::Half => "Half 50%",
+            Self::Quarter => "Quarter 25%",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Full => "Full",
+            Self::Half => "Half",
+            Self::Quarter => "1/4",
+        }
+    }
+}
+
 /// User-facing desktop configuration persisted as `config.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
     pub show_watermark: bool,
     pub low_quality_preview: bool,
+    pub preview_scale: PreviewScale,
+    pub touch_friendly_targets: bool,
     pub controlpad_accel: bool,
     pub thumb_bounds: ThumbBoundsMode,
     pub recent_media_size: usize,
@@ -62,6 +101,8 @@ impl Default for AppConfig {
         Self {
             show_watermark: false,
             low_quality_preview: false,
+            preview_scale: PreviewScale::Full,
+            touch_friendly_targets: false,
             controlpad_accel: false,
             thumb_bounds: ThumbBoundsMode::Element,
             recent_media_size: 20,

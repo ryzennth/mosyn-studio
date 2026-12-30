@@ -2,12 +2,14 @@
 //! lock-free real-time `cpal` audio clock, waveform peak extractor, and background export worker.
 
 pub mod audio_clock;
+pub mod encoder;
 pub mod error;
 pub mod export;
 pub mod ffmpeg;
 pub mod pexels;
 
 pub use audio_clock::AudioClock;
+pub use encoder::{FfmpegSidecarBackend, MediaEncoderBackend};
 pub use error::MediaError;
 pub use export::{
     start_export, ExportContainer, ExportEffectAsset, ExportHandle, ExportProgress, ExportSettings,

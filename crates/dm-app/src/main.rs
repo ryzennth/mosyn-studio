@@ -13,6 +13,7 @@ mod graph_editor;
 mod icons;
 mod inspector;
 mod layer_menu;
+mod platform;
 mod settings_ui;
 mod state;
 mod stock_media_ui;

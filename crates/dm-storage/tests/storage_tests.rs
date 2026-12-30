@@ -666,3 +666,135 @@ fn xml_template_rejects_malformed_xxe_nan_and_excessive_nesting() {
         Err(StorageError::XmlLimitExceeded(_))
     ));
 }
+
+#[test]
+fn portable_collect_assets_relative_paths_and_relink_missing_media() {
+    use dm_core::MediaInfo;
+
+    let dir = TempDir::new().expect("tempdir");
+    let ext_a = dir.path().join("external_a");
+    let ext_b = dir.path().join("external_b");
+    let proj_dir = dir.path().join("my_project");
+    fs::create_dir_all(&ext_a).unwrap();
+    fs::create_dir_all(&ext_b).unwrap();
+    fs::create_dir_all(&proj_dir).unwrap();
+
+    // Two external files with the same filename to verify safe deduplication.
+    let img1 = ext_a.join("hero.png");
+    let img2 = ext_b.join("hero.png");
+    let aud1 = ext_a.join("bgm.wav");
+    let font1 = ext_a.join("custom.ttf");
+    fs::write(&img1, b"png-1").unwrap();
+    fs::write(&img2, b"png-2").unwrap();
+    fs::write(&aud1, b"wav-1").unwrap();
+    fs::write(&font1, b"ttf-1").unwrap();
+
+    let mut scene = Scene::new("Portable Test", 1280, 720, 3000, 5000);
+    let mut el1 = SceneElement::new(1, "Img 1", SceneElementType::Shape);
+    el1.fill_media = Some(img1.to_string_lossy().to_string());
+    let mut el2 = SceneElement::new(2, "Img 2", SceneElementType::Shape);
+    el2.fill_media = Some(img2.to_string_lossy().to_string());
+    let mut el3 = SceneElement::new(3, "Audio", SceneElementType::Audio);
+    el3.audio_src = Some(aud1.to_string_lossy().to_string());
+
+    // Nested group holding a missing media reference.
+    let mut nested = Scene::new("Group", 1280, 720, 3000, 5000);
+    let mut missing_el = SceneElement::new(10, "Missing Clip", SceneElementType::Shape);
+    missing_el.fill_media = Some("C:\\nonexistent\\gone.mp4".to_string());
+    nested.elements.push(missing_el);
+    let mut grp = SceneElement::new(4, "Nested Group", SceneElementType::Scene);
+    grp.nested_scene = Some(Box::new(nested));
+
+    scene.media_info.insert(
+        img1.to_string_lossy().to_string(),
+        MediaInfo {
+            path: img1.to_string_lossy().to_string(),
+            width: 100,
+            height: 100,
+            duration_ms: 0,
+            has_audio: false,
+            has_video: false,
+        },
+    );
+    scene.elements = vec![el1, el2, el3, grp];
+
+    let report = collect_assets_into_dir(&mut scene, &proj_dir, &[font1]).expect("collect assets");
+    assert_eq!(report.copied_media, 3);
+    assert_eq!(report.copied_fonts, 1);
+    assert_eq!(report.rewritten_refs, 3);
+    assert_eq!(report.skipped_missing, vec!["C:\\nonexistent\\gone.mp4".to_string()]);
+
+    assert_eq!(scene.elements[0].fill_media.as_deref(), Some("assets/hero.png"));
+    assert_eq!(scene.elements[1].fill_media.as_deref(), Some("assets/hero_1.png"));
+    assert_eq!(scene.elements[2].audio_src.as_deref(), Some("assets/bgm.wav"));
+    assert!(proj_dir.join("assets").join("hero.png").is_file());
+    assert!(proj_dir.join("assets").join("hero_1.png").is_file());
+    assert!(proj_dir.join("assets").join("bgm.wav").is_file());
+    assert!(proj_dir.join("assets").join("fonts").join("custom.ttf").is_file());
+
+    // Resolve relative path cleanly.
+    assert!(resolve_media_path("assets/hero.png", Some(&proj_dir)).is_file());
+
+    // Only the nested missing clip should be flagged.
+    let missing = find_missing_media(&scene, Some(&proj_dir));
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].element_id, 10);
+
+    // Relink missing clip to an existing collected file and confirm zero missing media remain.
+    let updated = relink_media_path(&mut scene, "C:\\nonexistent\\gone.mp4", "assets/hero.png");
+    assert_eq!(updated, 1);
+    assert!(find_missing_media(&scene, Some(&proj_dir)).is_empty());
+
+    // No-op file dialog trait stub returns None cleanly.
+    let noop = NoopFileDialogProvider;
+    assert!(noop.pick_open_file("Any", &["png"]).is_none());
+    assert!(noop.pick_save_file("a.png", "PNG", &["png"]).is_none());
+}
+
+#[test]
+fn autosave_snapshot_roundtrip_and_preview_scale_config() {
+    let dir = TempDir::new().expect("tempdir");
+    let cfg_path = dir.path().join("config.toml");
+
+    let mut cfg = AppConfig::default();
+    assert_eq!(cfg.preview_scale, PreviewScale::Full);
+    assert!(!cfg.touch_friendly_targets);
+    cfg.preview_scale = PreviewScale::Quarter;
+    cfg.touch_friendly_targets = true;
+    cfg.save(&cfg_path).expect("save config");
+
+    let loaded_cfg = AppConfig::load(&cfg_path).expect("load config");
+    assert_eq!(loaded_cfg.preview_scale, PreviewScale::Quarter);
+    assert_eq!(loaded_cfg.preview_scale.factor(), 0.25);
+    assert!(loaded_cfg.touch_friendly_targets);
+
+    // Autosave snapshot lives separate from the user's original `.dmproj`.
+    let autosave_dir = autosave_dir_from_root(dir.path());
+    assert!(autosave_dir.ends_with("autosave"));
+    let original = dir.path().join("user_project.dmproj");
+    let orig_scene = Scene::new("Original", 1280, 720, 3000, 4000);
+    save_bundle(&original, &orig_scene, &BTreeMap::new()).expect("save original");
+    let orig_bytes_before = fs::read(&original).unwrap();
+
+    let mut dirty_scene = orig_scene.clone();
+    dirty_scene.elements.push(SceneElement::new(1, "Unsaved Layer", SceneElementType::Shape));
+    let meta = write_autosave_snapshot(
+        &autosave_dir,
+        &dirty_scene,
+        &BTreeMap::new(),
+        Some(&original),
+        1_750_000_000_000,
+    )
+    .expect("write autosave");
+    assert_eq!(meta.scene_title, "Original");
+    assert_eq!(fs::read(&original).unwrap(), orig_bytes_before, "original .dmproj must not be overwritten");
+
+    let peek = peek_autosave_metadata(&autosave_dir).expect("peek metadata");
+    assert_eq!(peek.original_bundle_path.as_deref(), Some(original.as_path()));
+    let (_m, recovered) = load_latest_autosave(&autosave_dir).expect("load autosave");
+    assert_eq!(recovered.scene.elements.len(), 1);
+    assert_eq!(recovered.scene.elements[0].label, "Unsaved Layer");
+
+    clear_autosave(&autosave_dir);
+    assert!(peek_autosave_metadata(&autosave_dir).is_none());
+}
