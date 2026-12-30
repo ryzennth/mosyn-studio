@@ -13,6 +13,7 @@ use crate::layer_menu::{
     apply_layer_menu_action, show_layer_context_menu, show_layer_info_modal, LayerMenuAction,
 };
 use crate::settings_ui::{show_about_dialog, show_settings_dialog};
+use crate::stock_media_ui::show_stock_media_window;
 use crate::state::{
     resolve_drop_index, EditorController, InspectorTab, LayerDragSource, LayerDragState, Screen,
 };
@@ -86,6 +87,10 @@ impl MotionApp {
                 self.ctrl.export_open = false;
                 return;
             }
+            if self.ctrl.stock_media_open {
+                self.ctrl.stock_media_open = false;
+                return;
+            }
             if self.ctrl.settings_open {
                 self.ctrl.settings_open = false;
                 return;
@@ -111,6 +116,7 @@ impl MotionApp {
         if self.ctrl.screen != Screen::Editor
             || self.ctrl.effect_browser_open
             || self.ctrl.font_browser_open
+            || self.ctrl.stock_media_open
             || ctx.egui_wants_keyboard_input()
         {
             return;
@@ -589,6 +595,7 @@ impl eframe::App for MotionApp {
                 show_font_browser(&mut self.ctrl, &ctx);
                 show_graph_editor_window(&mut self.ctrl, &ctx);
                 show_export_dialog(&mut self.ctrl, &ctx);
+                show_stock_media_window(&mut self.ctrl, &ctx);
             }
         }
         show_settings_dialog(&mut self.ctrl, &ctx);
@@ -621,6 +628,17 @@ fn show_layers_panel(ctrl: &mut EditorController, pal: Palette, ui: &mut egui::U
     .clicked()
     {
         ctrl.add_layer_open = true;
+    }
+    ui.add_space(4.0);
+    if icons::icon_text_button(
+        ui,
+        code::SEARCH,
+        "Stock Media",
+        "Browse Pexels stock photos and videos (BYOK, offline-first)",
+    )
+    .clicked()
+    {
+        ctrl.stock_media_open = true;
     }
     ui.add_space(6.0);
     // Contextual multi-selection Group / Mask Group / Exclude Group strip OR single-group Ungroup bar

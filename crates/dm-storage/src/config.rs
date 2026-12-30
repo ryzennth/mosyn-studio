@@ -53,6 +53,8 @@ pub struct AppConfig {
     pub favorite_effects: Vec<String>,
     pub recent_fonts: Vec<String>,
     pub favorite_fonts: Vec<String>,
+    /// Optional user-provided Pexels API key (stored locally, never logged or hardcoded).
+    pub pexels_api_key: String,
 }
 
 impl Default for AppConfig {
@@ -72,6 +74,7 @@ impl Default for AppConfig {
             favorite_effects: Vec::new(),
             recent_fonts: Vec::new(),
             favorite_fonts: Vec::new(),
+            pexels_api_key: String::new(),
         }
     }
 }

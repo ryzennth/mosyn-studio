@@ -13,6 +13,7 @@ mod inspector;
 mod layer_menu;
 mod settings_ui;
 mod state;
+mod stock_media_ui;
 mod text_ui;
 mod theme;
 mod timeline;

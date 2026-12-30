@@ -26,6 +26,7 @@ wgpu.workspace = true
 uuid.workspace = true
 rfd.workspace = true
 png.workspace = true
+image.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]
 winresource.workspace = true

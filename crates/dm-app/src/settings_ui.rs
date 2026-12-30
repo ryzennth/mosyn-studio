@@ -89,6 +89,51 @@ pub fn show_settings_dialog(ctrl: &mut EditorController, ctx: &egui::Context) {
 
             ui.separator();
             ui.horizontal(|ui| {
+                ui.label(icons::glyph_colored(code::IMAGE, 13.5, pal.accent));
+                ui.strong("Stock Media (Pexels API Key)");
+            });
+            ui.horizontal(|ui| {
+                let show_plain = ctrl.stock_media.show_api_key;
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut ctrl.config.pexels_api_key)
+                        .password(!show_plain)
+                        .hint_text("Paste your Pexels API key...")
+                        .desired_width(250.0),
+                );
+                if resp.changed() {
+                    dirty = true;
+                    ctrl.stock_media.api_key_just_saved = true;
+                }
+                let eye_icon = if show_plain { code::EYE_OFF } else { code::EYE };
+                if icons::icon_button(
+                    ui,
+                    eye_icon,
+                    13.5,
+                    if show_plain { "Hide API key" } else { "Show API key" },
+                )
+                .clicked()
+                {
+                    ctrl.stock_media.show_api_key = !show_plain;
+                }
+                if !ctrl.config.pexels_api_key.is_empty() && ui.button("Clear").clicked() {
+                    ctrl.config.pexels_api_key.clear();
+                    dirty = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Stored locally in config.toml. Get a key at")
+                        .small()
+                        .color(pal.text_muted),
+                );
+                ui.hyperlink_to(
+                    RichText::new("https://www.pexels.com/api/").small(),
+                    "https://www.pexels.com/api/",
+                );
+            });
+
+            ui.separator();
+            ui.horizontal(|ui| {
                 ui.label(icons::glyph_colored(code::HARD_DRIVE, 13.5, pal.accent));
                 ui.strong("Local Cache");
             });
