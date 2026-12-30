@@ -2,7 +2,7 @@
 
 All notable changes to **Mosyn Studio** are documented in this file.
 
-## [Unreleased]
+## [1.3.0] - 2026-12-30
 
 ### Added
 - **Shared Default Projects Folder & Direct `.dmproj` Open:** Single `<Documents>\Mosyn Studio\Projects\` folder (customizable in Settings) shared by `Mosyn.exe` and `MosynMCP.exe`, Dashboard auto-scan with **Refresh** / **Open Project…** / **Open Projects Folder**, **Recent Projects** strip (max 10, safe for missing files), **`Ctrl+O`** shortcut, drag-and-drop `.dmproj`, and CLI argument support.
