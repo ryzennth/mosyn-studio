@@ -183,6 +183,8 @@ pub mod code {
     pub const BOOKMARK: char = '\u{E060}';
     pub const MAGNET: char = '\u{E2B5}';
     pub const ROTATE_CCW: char = '\u{E148}';
+    pub const RADIO: char = '\u{E142}';
+    pub const REFRESH_CW: char = '\u{E145}';
     pub const SQUARE: char = '\u{E167}';
     pub const TYPE_ICON: char = '\u{E198}';
     pub const CROSSHAIR: char = '\u{E0AC}';

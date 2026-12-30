@@ -1,9 +1,174 @@
-use dm_media::{start_export, ExportContainer, ExportSettings};
+use std::collections::HashSet;
+use std::io::Cursor;
+use std::path::Path;
+
+use dm_core::{Color, SceneElementType};
+use dm_media::{start_export, ExportContainer, ExportEffectAsset, ExportSettings};
+use dm_render::OffscreenRenderer;
+use dm_storage::atomic_write_bytes;
 use egui::{self, RichText};
 
 use crate::icons::{self, code};
 use crate::state::EditorController;
 use crate::theme::Palette;
+
+/// Collects the exact same effect registry entries and font payloads used by live preview
+/// so both video export and single-frame PNG export preserve full visual parity.
+fn collect_export_assets(ctrl: &EditorController) -> (Vec<ExportEffectAsset>, Vec<(String, Vec<u8>)>) {
+    let effects = ctrl
+        .effect_registry
+        .iter()
+        .map(|loaded| ExportEffectAsset {
+            schema: loaded.schema.clone(),
+            wgsl_source: loaded.wgsl_source.clone(),
+        })
+        .collect();
+    let mut fonts: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut seen_keys = HashSet::new();
+    let mut default_bytes: Option<Vec<u8>> = None;
+    for el in &ctrl.scene.elements {
+        if el.element_type != SceneElementType::Text {
+            continue;
+        }
+        if let Some(txt) = &el.text {
+            let fk = format!(
+                "{}::{}",
+                txt.font_family.to_lowercase(),
+                txt.font_style.to_lowercase()
+            );
+            if seen_keys.insert(fk.clone()) {
+                if let Some(entry) = ctrl
+                    .font_manager
+                    .find_font(&txt.font_family, &txt.font_style)
+                {
+                    if let Ok(bytes) = ctrl.font_manager.read_font_bytes(entry) {
+                        if default_bytes.is_none() {
+                            default_bytes = Some(bytes.clone());
+                        }
+                        fonts.push((fk, bytes));
+                    }
+                }
+            }
+        }
+    }
+    if default_bytes.is_none() {
+        if let Some(def) = ctrl.font_manager.find_font("Segoe UI", "Regular") {
+            default_bytes = ctrl.font_manager.read_font_bytes(def).ok();
+        }
+    }
+    if let Some(db) = default_bytes {
+        fonts.push(("__default__".to_string(), db));
+    }
+    (effects, fonts)
+}
+
+/// Builds a tidy default PNG filename for the current playhead frame.
+pub fn default_frame_png_filename(title: &str, playhead_ms: f64, fps: f64) -> String {
+    let slug: String = title
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let clean_slug = slug.trim_matches('_');
+    let stem = if clean_slug.is_empty() {
+        "mosyn_frame"
+    } else {
+        clean_slug
+    };
+    let frame_num = ((playhead_ms.max(0.0) / 1000.0) * fps.max(1.0)).round() as i64;
+    format!("{stem}_frame_{frame_num:04}.png")
+}
+
+/// Renders the current playhead frame via the headless offscreen compositor,
+/// converts `Rgba16Float` linear premultiplied to straight sRGB `RGBA8`, and saves atomically as PNG.
+pub fn export_current_frame_png(
+    ctrl: &mut EditorController,
+    out_path: &Path,
+    transparent_bg: bool,
+) -> Result<(), String> {
+    let mut scene = ctrl.scene.clone();
+    if transparent_bg {
+        scene.background = Color::TRANSPARENT;
+    }
+    let width = scene.width.max(1);
+    let height = scene.height.max(1);
+    let (effects, fonts) = collect_export_assets(ctrl);
+
+    let mut renderer =
+        OffscreenRenderer::new_headless().map_err(|e| format!("Headless GPU init failed: {e}"))?;
+    for fx in effects {
+        renderer.register_effect_lazy(fx.schema, fx.wgsl_source);
+    }
+    for (key, bytes) in fonts {
+        renderer.register_font_bytes(key, bytes);
+    }
+
+    renderer
+        .render_scene(&scene, ctrl.playhead_ms, width, height)
+        .map_err(|e| format!("Frame render failed: {e}"))?;
+    let rgba = renderer
+        .readback_linear_srgb_straight_rgba8()
+        .map_err(|e| format!("Frame readback failed: {e}"))?;
+
+    let mut png_bytes = Vec::new();
+    {
+        let cursor = Cursor::new(&mut png_bytes);
+        let mut encoder = png::Encoder::new(cursor, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|e| format!("PNG header error: {e}"))?;
+        writer
+            .write_image_data(&rgba)
+            .map_err(|e| format!("PNG encode error: {e}"))?;
+    }
+
+    atomic_write_bytes(out_path, &png_bytes)
+        .map_err(|e| format!("Failed to write PNG file: {e}"))?;
+    Ok(())
+}
+
+/// Opens a Save File dialog (`*.png`) and exports the current playhead frame as PNG.
+pub fn prompt_and_export_current_frame_png(ctrl: &mut EditorController) {
+    let default_name = default_frame_png_filename(
+        &ctrl.scene.title,
+        ctrl.playhead_ms,
+        ctrl.scene.fps(),
+    );
+    let Some(out_path) = rfd::FileDialog::new()
+        .set_file_name(default_name)
+        .add_filter("PNG Image", &["png"])
+        .save_file()
+    else {
+        return;
+    };
+
+    let transparent = ctrl.export_png_transparent;
+    let file_label = out_path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| out_path.display().to_string());
+    match export_current_frame_png(ctrl, &out_path, transparent) {
+        Ok(()) => {
+            let mode = if transparent { "transparent alpha" } else { "solid background" };
+            let msg = format!("Exported frame to '{file_label}' ({mode})");
+            ctrl.status_message = msg.clone();
+            ctrl.export_frame_status = Some((true, msg));
+        }
+        Err(err) => {
+            let msg = format!("PNG export failed: {err}");
+            ctrl.status_message = msg.clone();
+            ctrl.export_frame_status = Some((false, msg));
+        }
+    }
+}
 
 /// Export dialog with format/resolution/FPS/quality options, progress bar, cancel, and open-folder.
 pub fn show_export_dialog(ctrl: &mut EditorController, ctx: &egui::Context) {
@@ -101,6 +266,34 @@ pub fn show_export_dialog(ctrl: &mut EditorController, ctx: &egui::Context) {
                     ui.end_row();
                 });
 
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.checkbox(
+                    &mut ctrl.export_png_transparent,
+                    "Transparent background (PNG alpha)",
+                );
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if !is_running
+                    && icons::icon_text_button(
+                        ui,
+                        code::IMAGE,
+                        "Export Current Frame (PNG)",
+                        "Save the frame at the current playhead as straight-alpha sRGB PNG (Ctrl+Shift+E)",
+                    )
+                    .clicked()
+                {
+                    prompt_and_export_current_frame_png(ctrl);
+                }
+                ui.label(RichText::new("Ctrl+Shift+E").small().monospace().color(pal.text_muted));
+            });
+            if let Some((ok, msg)) = &ctrl.export_frame_status {
+                ui.colored_label(if *ok { pal.success } else { pal.danger }, msg);
+            }
+
             if let Some(prog) = &ctrl.export_progress {
                 ui.add_space(10.0);
                 let frac = if prog.total_frames > 0 {
@@ -151,50 +344,7 @@ pub fn show_export_dialog(ctrl: &mut EditorController, ctx: &egui::Context) {
                                 .elements
                                 .iter()
                                 .find_map(|e| e.audio_src.as_deref().map(std::path::PathBuf::from));
-                            let effects = ctrl
-                                .effect_registry
-                                .iter()
-                                .map(|loaded| dm_media::ExportEffectAsset {
-                                    schema: loaded.schema.clone(),
-                                    wgsl_source: loaded.wgsl_source.clone(),
-                                })
-                                .collect();
-                            let mut fonts: Vec<(String, Vec<u8>)> = Vec::new();
-                            let mut seen_keys = std::collections::HashSet::new();
-                            let mut default_bytes: Option<Vec<u8>> = None;
-                            for el in &ctrl.scene.elements {
-                                if el.element_type != dm_core::SceneElementType::Text {
-                                    continue;
-                                }
-                                if let Some(txt) = &el.text {
-                                    let fk = format!(
-                                        "{}::{}",
-                                        txt.font_family.to_lowercase(),
-                                        txt.font_style.to_lowercase()
-                                    );
-                                    if seen_keys.insert(fk.clone()) {
-                                        if let Some(entry) = ctrl
-                                            .font_manager
-                                            .find_font(&txt.font_family, &txt.font_style)
-                                        {
-                                            if let Ok(bytes) = ctrl.font_manager.read_font_bytes(entry) {
-                                                if default_bytes.is_none() {
-                                                    default_bytes = Some(bytes.clone());
-                                                }
-                                                fonts.push((fk, bytes));
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if default_bytes.is_none() {
-                                if let Some(def) = ctrl.font_manager.find_font("Segoe UI", "Regular") {
-                                    default_bytes = ctrl.font_manager.read_font_bytes(def).ok();
-                                }
-                            }
-                            if let Some(db) = default_bytes {
-                                fonts.push(("__default__".to_string(), db));
-                            }
+                            let (effects, fonts) = collect_export_assets(ctrl);
                             let settings = ExportSettings {
                                 format: ctrl.export_format,
                                 output_path: out_path,

@@ -20,6 +20,7 @@ pub fn tool_definitions() -> Value {
                     "background": { "type": "string", "description": "Background color (#RRGGBB, #RRGGBBAA, or rgba(r,g,b,a)).", "default": "#000000FF" },
                     "auto_duration": { "type": "boolean", "default": true },
                     "save_path": { "type": "string", "description": "Optional .dmproj output path." },
+                    "auto_save": { "type": "boolean", "description": "Automatically atomic-save mutations to save_path for Live Sync (default: true, or MOSYN_AUTO_SAVE env)." },
                     "overwrite": { "type": "boolean", "default": false }
                 },
                 "required": ["title"]
@@ -31,7 +32,8 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Path to .dmproj bundle." }
+                    "path": { "type": "string", "description": "Path to .dmproj bundle." },
+                    "auto_save": { "type": "boolean", "description": "Automatically atomic-save mutations back to this .dmproj for Live Sync (default: true, or MOSYN_AUTO_SAVE env)." }
                 },
                 "required": ["path"]
             }

@@ -30,7 +30,15 @@ pub struct MotionApp {
 
 impl MotionApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let ctrl = EditorController::load_or_default();
+        let mut ctrl = EditorController::load_or_default();
+        if let Some(arg_path) = std::env::args_os().nth(1) {
+            let p = std::path::PathBuf::from(arg_path);
+            if p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("dmproj"))
+                && p.is_file()
+            {
+                ctrl.open_bundle_path(&p);
+            }
+        }
         let gpu_bridge = cc
             .wgpu_render_state
             .as_ref()
@@ -111,6 +119,8 @@ impl MotionApp {
             let cmd = i.modifiers.command || i.modifiers.ctrl;
             if cmd && i.key_pressed(egui::Key::S) {
                 self.ctrl.save_current_project();
+            } else if cmd && i.modifiers.shift && i.key_pressed(egui::Key::E) {
+                crate::export_ui::prompt_and_export_current_frame_png(&mut self.ctrl);
             } else if cmd && i.modifiers.shift && i.key_pressed(egui::Key::Z) {
                 self.ctrl.perform_redo();
             } else if cmd && i.key_pressed(egui::Key::Y) {
@@ -388,6 +398,71 @@ impl MotionApp {
                             self.ctrl.config.low_quality_preview = !draft;
                             self.ctrl.save_config();
                         }
+
+                        // Compact Live Sync toggle pill (auto-reloads external .dmproj updates)
+                        let live_on = self.ctrl.live_sync_enabled;
+                        let flashing = live_on && self.ctrl.is_live_sync_flashing();
+                        let sync_icon = if flashing { code::REFRESH_CW } else { code::RADIO };
+                        let mut sync_job = egui::text::LayoutJob::default();
+                        let sync_fg = if flashing {
+                            egui::Color32::WHITE
+                        } else if live_on {
+                            pal.text_primary
+                        } else {
+                            pal.text_muted
+                        };
+                        sync_job.append(
+                            &sync_icon.to_string(),
+                            0.0,
+                            egui::TextFormat {
+                                font_id: egui::FontId::new(12.5, icons::lucide_family()),
+                                color: if flashing {
+                                    pal.success
+                                } else if live_on {
+                                    pal.accent
+                                } else {
+                                    pal.text_muted
+                                },
+                                ..Default::default()
+                            },
+                        );
+                        sync_job.append(
+                            if live_on { " Live Sync" } else { " Sync Off" },
+                            0.0,
+                            egui::TextFormat {
+                                font_id: egui::FontId::proportional(11.5),
+                                color: sync_fg,
+                                ..Default::default()
+                            },
+                        );
+                        let mut sync_btn = egui::Button::new(sync_job)
+                            .min_size(egui::vec2(78.0, 24.0))
+                            .corner_radius(5.0);
+                        if flashing {
+                            sync_btn = sync_btn
+                                .fill(pal.success.gamma_multiply(0.28))
+                                .stroke(Stroke::new(1.2, pal.success));
+                        } else if live_on {
+                            sync_btn = sync_btn
+                                .fill(pal.accent_soft)
+                                .stroke(Stroke::new(1.0, pal.accent));
+                        }
+                        if ui
+                            .add(sync_btn)
+                            .on_hover_text("Live Sync: auto-reload open .dmproj when updated externally (e.g. by MosynMCP)")
+                            .clicked()
+                        {
+                            self.ctrl.live_sync_enabled = !live_on;
+                            if self.ctrl.live_sync_enabled {
+                                if let Some(p) = self.ctrl.active_bundle_path.clone() {
+                                    self.ctrl.record_bundle_stamp(&p);
+                                }
+                                self.ctrl.status_message = "Live Sync enabled".to_string();
+                            } else {
+                                self.ctrl.live_sync_pending_since = None;
+                                self.ctrl.status_message = "Live Sync paused".to_string();
+                            }
+                        }
                     });
                 });
             });
@@ -489,6 +564,20 @@ impl eframe::App for MotionApp {
         self.handle_shortcuts(&ctx);
         self.handle_dropped_files(&ctx);
         self.advance_playback(&ctx);
+        if self.ctrl.screen == Screen::Editor
+            && self.ctrl.live_sync_enabled
+            && self.ctrl.active_bundle_path.is_some()
+        {
+            if self.ctrl.poll_live_sync() {
+                ctx.request_repaint();
+            } else if self.ctrl.live_sync_pending_since.is_some()
+                || self.ctrl.is_live_sync_flashing()
+            {
+                ctx.request_repaint_after(std::time::Duration::from_millis(80));
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            }
+        }
 
         match self.ctrl.screen {
             Screen::Dashboard => show_dashboard(&mut self.ctrl, self.app_icon_tex.as_ref(), ui),

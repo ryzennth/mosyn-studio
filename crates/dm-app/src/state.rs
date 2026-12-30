@@ -373,6 +373,8 @@ pub struct EditorController {
     pub export_path: Option<PathBuf>,
     pub export_handle: Option<ExportHandle>,
     pub export_progress: Option<ExportProgress>,
+    pub export_png_transparent: bool,
+    pub export_frame_status: Option<(bool, String)>,
     pub settings_open: bool,
     pub about_open: bool,
     pub playback_rate: f64,
@@ -384,6 +386,12 @@ pub struct EditorController {
     pub font_search: String,
     pub egui_preview_fonts: Vec<String>,
     pub preview_font_defs: Option<egui::FontDefinitions>,
+    pub live_sync_enabled: bool,
+    pub live_sync_last_mtime: Option<std::time::SystemTime>,
+    pub live_sync_last_size: Option<u64>,
+    pub live_sync_next_poll: Option<std::time::Instant>,
+    pub live_sync_pending_since: Option<std::time::Instant>,
+    pub live_sync_flash_until: Option<std::time::Instant>,
 }
 
 impl EditorController {
@@ -509,6 +517,8 @@ impl EditorController {
             export_path: None,
             export_handle: None,
             export_progress: None,
+            export_png_transparent: false,
+            export_frame_status: None,
             settings_open: false,
             about_open: false,
             playback_rate: 1.0,
@@ -520,6 +530,12 @@ impl EditorController {
             font_search: String::new(),
             egui_preview_fonts: Vec::new(),
             preview_font_defs: None,
+            live_sync_enabled: true,
+            live_sync_last_mtime: None,
+            live_sync_last_size: None,
+            live_sync_next_poll: None,
+            live_sync_pending_since: None,
+            live_sync_flash_until: None,
         }
     }
 
@@ -582,7 +598,8 @@ impl EditorController {
         let _ = self.index.save(&self.paths.index_file);
 
         self.scene = scene;
-        self.active_bundle_path = Some(bundle_path);
+        self.active_bundle_path = Some(bundle_path.clone());
+        self.record_bundle_stamp(&bundle_path);
         self.active_assets.clear();
         self.undo.clear();
         self.group_nav_stack.clear();
@@ -615,7 +632,8 @@ impl EditorController {
                 self.selection_anchor = self.primary_selection();
                 self.scene = loaded.scene;
                 self.active_assets = loaded.assets;
-                self.active_bundle_path = Some(summary.file_path);
+                self.active_bundle_path = Some(summary.file_path.clone());
+                self.record_bundle_stamp(&summary.file_path);
                 self.undo.clear();
                 self.selected_keyframe = None;
                 self.playhead_ms = 0.0;
@@ -657,7 +675,8 @@ impl EditorController {
                     self.status_message = format!("Saved bundle, index error: {e}");
                     return;
                 }
-                self.active_bundle_path = Some(path);
+                self.active_bundle_path = Some(path.clone());
+                self.record_bundle_stamp(&path);
                 self.undo.mark_saved();
                 if bundled > 0 {
                     self.status_message = format!("Saved '{}' (+{bundled} bundled font(s))", self.scene.title);
@@ -669,6 +688,151 @@ impl EditorController {
                 self.status_message = format!("Save failed: {e}");
             }
         }
+    }
+
+    pub fn record_bundle_stamp(&mut self, path: &Path) {
+        if let Ok(meta) = std::fs::metadata(path) {
+            self.live_sync_last_mtime = meta.modified().ok();
+            self.live_sync_last_size = Some(meta.len());
+        } else {
+            self.live_sync_last_mtime = None;
+            self.live_sync_last_size = None;
+        }
+        self.live_sync_pending_since = None;
+    }
+
+    /// Opens an arbitrary `.dmproj` bundle path directly (e.g., from CLI argument).
+    pub fn open_bundle_path(&mut self, path: &Path) {
+        match load_bundle(path) {
+            Ok(loaded) => {
+                let restored = restore_bundled_fonts(&loaded.assets, &mut self.font_manager);
+                let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+                self.index.upsert(ProjectSummary::from_scene(
+                    &loaded.scene,
+                    path.to_path_buf(),
+                    size,
+                ));
+                let _ = self.index.save(&self.paths.index_file);
+
+                self.group_nav_stack.clear();
+                self.selected_elements = loaded
+                    .scene
+                    .elements
+                    .first()
+                    .map(|e| vec![e.id])
+                    .unwrap_or_default();
+                self.selection_anchor = self.primary_selection();
+                self.scene = loaded.scene;
+                self.active_assets = loaded.assets;
+                self.active_bundle_path = Some(path.to_path_buf());
+                self.record_bundle_stamp(path);
+                self.undo.clear();
+                self.selected_keyframe = None;
+                self.playhead_ms = 0.0;
+                self.timeline_scroll_ms = 0.0;
+                self.timeline_scroll_y = 0.0;
+                self.timeline_vscroll_drag = None;
+                self.timeline_reveal_selected = true;
+                self.timeline_last_selected = self.primary_selection();
+                self.is_playing = false;
+                self.viewport = ViewportState::default();
+                self.header_renaming = false;
+                self.screen = Screen::Editor;
+                if restored > 0 {
+                    self.status_message = format!(
+                        "Opened '{}' (restored {restored} bundled font(s))",
+                        self.scene.title
+                    );
+                } else {
+                    self.status_message = format!("Opened '{}'", self.scene.title);
+                }
+            }
+            Err(e) => {
+                self.status_message = format!("Failed to open project: {e}");
+            }
+        }
+    }
+
+    /// Lightweight `Live Sync` poll (~250ms interval with small debounce) that hot-reloads
+    /// external `.dmproj` updates while preserving playhead, timeline zoom/scroll, and viewport.
+    pub fn poll_live_sync(&mut self) -> bool {
+        use std::time::{Duration, Instant};
+
+        if !self.live_sync_enabled {
+            self.live_sync_pending_since = None;
+            return false;
+        }
+        let Some(bundle_path) = self.active_bundle_path.clone() else {
+            return false;
+        };
+
+        let now = Instant::now();
+        if let Some(next_poll) = self.live_sync_next_poll {
+            if now < next_poll {
+                return false;
+            }
+        }
+        self.live_sync_next_poll = Some(now + Duration::from_millis(250));
+
+        let Ok(meta) = std::fs::metadata(&bundle_path) else {
+            return false;
+        };
+        let mtime = meta.modified().ok();
+        let size = Some(meta.len());
+
+        if mtime == self.live_sync_last_mtime && size == self.live_sync_last_size {
+            self.live_sync_pending_since = None;
+            return false;
+        }
+
+        // Small debounce so concurrent atomic renames or temporary locks settle cleanly.
+        match self.live_sync_pending_since {
+            None => {
+                self.live_sync_pending_since = Some(now);
+                self.live_sync_next_poll = Some(now + Duration::from_millis(65));
+                return false;
+            }
+            Some(since) if now.duration_since(since) < Duration::from_millis(60) => {
+                return false;
+            }
+            Some(_) => {}
+        }
+
+        let Ok(loaded) = load_bundle(&bundle_path) else {
+            // Retry silently on the next tick in case the file is still being written/locked.
+            return false;
+        };
+
+        restore_bundled_fonts(&loaded.assets, &mut self.font_manager);
+
+        // Preserve playhead, timeline zoom/scroll, viewport, and valid selections across hot-reload.
+        let prev_selected: Vec<ElementId> = self
+            .selected_elements
+            .iter()
+            .copied()
+            .filter(|id| loaded.scene.element(*id).is_some())
+            .collect();
+        // Drop any cached parent group snapshot so navigation stays consistent with the reloaded scene.
+        self.group_nav_stack.clear();
+        self.selected_elements = prev_selected;
+        self.selection_anchor = self
+            .selection_anchor
+            .filter(|id| loaded.scene.element(*id).is_some());
+        self.selected_keyframe = None;
+        self.scene = loaded.scene;
+        self.active_assets = loaded.assets;
+        self.undo.clear();
+        self.live_sync_last_mtime = mtime;
+        self.live_sync_last_size = size;
+        self.live_sync_pending_since = None;
+        self.live_sync_flash_until = Some(now + Duration::from_millis(1200));
+        self.status_message = "Live Sync: updated from disk".to_string();
+        true
+    }
+
+    pub fn is_live_sync_flashing(&self) -> bool {
+        self.live_sync_flash_until
+            .is_some_and(|until| std::time::Instant::now() < until)
     }
 
     pub fn export_xml_template_path(&mut self, path: &Path) {
@@ -708,7 +872,8 @@ impl EditorController {
                 self.selection_anchor = self.primary_selection();
                 self.scene = scene;
                 self.active_assets = assets;
-                self.active_bundle_path = Some(bundle_path);
+                self.active_bundle_path = Some(bundle_path.clone());
+                self.record_bundle_stamp(&bundle_path);
                 self.undo.clear();
                 self.selected_keyframe = None;
                 self.playhead_ms = 0.0;
@@ -1585,5 +1750,77 @@ impl EditorController {
             self.timeline_reveal_selected = true;
             self.sync_scene_duration();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn live_sync_hot_reloads_external_change_and_preserves_view_state() {
+        let tmp = std::env::temp_dir().join(format!("mosyn_livesync_test_{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&tmp).expect("create temp dir");
+        let bundle_path = tmp.join("project.dmproj");
+
+        let mut scene = Scene::new("Sync Test", 1280, 720, 3000, 6000);
+        scene.elements.push(SceneElement::new(1, "Original", SceneElementType::Shape));
+        save_bundle(&bundle_path, &scene, &BTreeMap::new()).expect("save initial bundle");
+
+        let mut ctrl = EditorController::load_or_default();
+        // Confine test index writes strictly inside `tmp` so real user data is untouched.
+        ctrl.paths = AppPaths::from_roots(&tmp.join("cfg"), &tmp.join("data"), &tmp.join("cache"));
+        ctrl.paths.ensure_all().expect("ensure temp app paths");
+        ctrl.index = ProjectIndex::new();
+        ctrl.open_bundle_path(&bundle_path);
+        assert_eq!(ctrl.scene.elements.len(), 1);
+        assert!(ctrl.live_sync_enabled);
+
+        // Set user navigation state that MUST be preserved across Live Sync reload.
+        ctrl.playhead_ms = 1234.0;
+        ctrl.timeline_zoom = 0.42;
+        ctrl.timeline_scroll_ms = 500.0;
+        ctrl.timeline_scroll_y = 64.0;
+        ctrl.viewport.zoom = 1.75;
+        ctrl.viewport.pan = Vec2::new(40.0, -25.0);
+        ctrl.select_only(1);
+
+        // Self-save stamp matches: poll must NOT trigger a reload.
+        ctrl.live_sync_next_poll = None;
+        assert!(!ctrl.poll_live_sync());
+
+        // Simulate external MCP edit writing a new layer atomically.
+        std::thread::sleep(Duration::from_millis(20));
+        let mut ext_scene = scene.clone();
+        let mut txt = SceneElement::new(2, "AI Added Text", SceneElementType::Text);
+        if let Some(t) = txt.text.as_mut() {
+            t.content = "Hello Live Sync!".to_string();
+        }
+        ext_scene.elements.insert(0, txt);
+        save_bundle(&bundle_path, &ext_scene, &BTreeMap::new()).expect("save external update");
+
+        // First poll detects change and enters debounce.
+        ctrl.live_sync_next_poll = None;
+        assert!(!ctrl.poll_live_sync());
+        assert!(ctrl.live_sync_pending_since.is_some());
+
+        // After debounce, poll reloads the new scene while keeping view state intact.
+        std::thread::sleep(Duration::from_millis(75));
+        ctrl.live_sync_next_poll = None;
+        assert!(ctrl.poll_live_sync());
+        assert_eq!(ctrl.scene.elements.len(), 2);
+        assert_eq!(ctrl.scene.elements[0].label, "AI Added Text");
+        assert_eq!(ctrl.status_message, "Live Sync: updated from disk");
+        assert!(ctrl.is_live_sync_flashing());
+        assert_eq!(ctrl.playhead_ms, 1234.0);
+        assert_eq!(ctrl.timeline_zoom, 0.42);
+        assert_eq!(ctrl.timeline_scroll_ms, 500.0);
+        assert_eq!(ctrl.timeline_scroll_y, 64.0);
+        assert_eq!(ctrl.viewport.zoom, 1.75);
+        assert_eq!(ctrl.viewport.pan, Vec2::new(40.0, -25.0));
+        assert!(ctrl.is_selected(1));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

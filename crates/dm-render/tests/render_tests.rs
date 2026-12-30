@@ -780,3 +780,87 @@ fn gpu_group_mask_and_exclude_are_isolated_from_outside_layers() {
     let e_ring = renderer.sample_pixel_srgb(0.24, 0.24).expect("exclude ring");
     assert!(e_ring.b > 0.7 && e_ring.g < 0.65, "Exclude outside hole must stay blue, got {e_ring:?}");
 }
+
+#[test]
+fn linear_premul_to_srgb_straight_rgba8_preserves_alpha_without_dark_fringe() {
+    use dm_core::Color;
+    use dm_render::linear_premul_to_srgb_straight_rgba8;
+
+    // 1. Fully transparent pixel zeroes RGB (no garbage / NaN leakage).
+    let pixels = vec![
+        [0.0, 0.0, 0.0, 0.0],
+        [0.5, 0.5, 0.5, 0.0],
+        [f32::NAN, f32::INFINITY, -1.0, f32::NAN],
+        // 2. Semi-transparent pure white (alpha = 0.5, premultiplied RGB = 0.5 linear)
+        //    -> straight sRGB MUST stay pure white (255, 255, 255, 128), NOT darkened gray!
+        [0.5, 0.5, 0.5, 0.5],
+        // 3. Semi-transparent sRGB coral color round-trips straight without fringe.
+        Color::rgba(0.95, 0.35, 0.20, 0.4).to_linear_premultiplied(),
+        // 4. Opaque sRGB mid-gray round-trips accurately.
+        Color::rgba(0.5, 0.5, 0.5, 1.0).to_linear_premultiplied(),
+    ];
+
+    let rgba = linear_premul_to_srgb_straight_rgba8(&pixels);
+    assert_eq!(rgba.len(), pixels.len() * 4);
+
+    // Fully transparent / NaN pixels -> [0, 0, 0, 0]
+    assert_eq!(&rgba[0..4], &[0, 0, 0, 0]);
+    assert_eq!(&rgba[4..8], &[0, 0, 0, 0]);
+    assert_eq!(&rgba[8..12], &[0, 0, 0, 0]);
+
+    // Semi-transparent white stays (255, 255, 255, 128)
+    assert_eq!(&rgba[12..16], &[255, 255, 255, 128]);
+
+    // Semi-transparent coral unpremultiplies back near (242, 89, 51, 102)
+    let c = &rgba[16..20];
+    assert!(
+        (c[0] as i32 - 242).abs() <= 2
+            && (c[1] as i32 - 89).abs() <= 2
+            && (c[2] as i32 - 51).abs() <= 2
+            && (c[3] as i32 - 102).abs() <= 1,
+        "expected coral straight sRGB ~(242, 89, 51, 102), got {c:?}"
+    );
+
+    // Opaque mid-gray stays ~(128, 128, 128, 255)
+    let g = &rgba[20..24];
+    assert!(
+        (g[0] as i32 - 128).abs() <= 1 && g[0] == g[1] && g[1] == g[2] && g[3] == 255,
+        "expected opaque mid-gray ~(128, 128, 128, 255), got {g:?}"
+    );
+}
+
+#[test]
+fn gpu_transparent_background_frame_readback_is_straight_alpha() {
+    let mut renderer = match OffscreenRenderer::new_headless() {
+        Ok(r) => r,
+        Err(RenderError::NoAdapter) => return,
+        Err(e) => panic!("unexpected renderer init error: {e}"),
+    };
+
+    // Scene with transparent background and a centered 50%-alpha pure white shape.
+    let mut scene = Scene::new("Transparent Frame", 128, 128, 3000, 1000);
+    scene.background = dm_core::Color::TRANSPARENT;
+    let mut el = SceneElement::new(1, "White Overlay", SceneElementType::Shape);
+    el.fill_color = dm_core::Keyable::constant(dm_core::Color::rgba(1.0, 1.0, 1.0, 0.5));
+    el.transform.scale = dm_core::Keyable::constant(Vec2::new(0.4, 0.4));
+    scene.elements.push(el);
+
+    let _ = renderer
+        .render_scene(&scene, 0.0, 128, 128)
+        .expect("render transparent scene");
+    let rgba = renderer
+        .readback_linear_srgb_straight_rgba8()
+        .expect("readback straight sRGB");
+    assert_eq!(rgba.len(), 128 * 128 * 4);
+
+    // Outer corner must be fully transparent [0, 0, 0, 0].
+    assert_eq!(&rgba[0..4], &[0, 0, 0, 0]);
+
+    // Center pixel must remain pure white RGB (~255,255,255) with ~128 alpha (zero dark fringe!).
+    let mid_off = (64 * 128 + 64) * 4;
+    let px = &rgba[mid_off..mid_off + 4];
+    assert!(
+        px[0] >= 253 && px[1] >= 253 && px[2] >= 253 && (px[3] as i32 - 128).abs() <= 2,
+        "expected straight white semi-transparent pixel ~(255,255,255,128), got {px:?}"
+    );
+}

@@ -40,12 +40,14 @@ pub struct McpServer {
     font_manager: FontManager,
     renderer: Option<OffscreenRenderer>,
     policy: PathPolicy,
+    auto_save: bool,
 }
 
 impl McpServer {
     pub fn new(policy: PathPolicy) -> Self {
         let effect_registry = discover_effect_registry();
         let font_manager = discover_font_manager();
+        let auto_save = read_auto_save_env();
         Self {
             scene: None,
             active_bundle_path: None,
@@ -55,7 +57,16 @@ impl McpServer {
             font_manager,
             renderer: None,
             policy,
+            auto_save,
         }
+    }
+
+    pub fn set_auto_save(&mut self, enabled: bool) {
+        self.auto_save = enabled;
+    }
+
+    pub fn auto_save(&self) -> bool {
+        self.auto_save
     }
 
     pub fn policy(&self) -> &PathPolicy {
@@ -166,7 +177,26 @@ impl McpServer {
     }
 
     pub fn dispatch_tool(&mut self, name: &str, args: &Value) -> Result<Value, McpError> {
-        match name {
+        let is_mutation = matches!(
+            name,
+            "add_layer"
+                | "update_layer"
+                | "delete_layers"
+                | "duplicate_layers"
+                | "reorder_layer"
+                | "group_layers"
+                | "ungroup_layer"
+                | "set_transform"
+                | "set_keyframe"
+                | "remove_keyframe"
+                | "set_text"
+                | "set_fill_or_blend"
+                | "add_effect"
+                | "update_effect_param"
+                | "remove_effect"
+        );
+
+        let mut result = match name {
             // Project
             "create_project" => self.tool_create_project(args),
             "open_project" => self.tool_open_project(args),
@@ -203,7 +233,36 @@ impl McpServer {
                 field: "name".to_string(),
                 reason: format!("unknown tool '{other}'"),
             }),
+        }?;
+
+        if is_mutation {
+            let saved = self.maybe_auto_save()?;
+            if saved {
+                if let Some(obj) = result.as_object_mut() {
+                    obj.insert("auto_saved".to_string(), Value::Bool(true));
+                }
+            }
         }
+        Ok(result)
+    }
+
+    /// Atomically persists the active scene to `active_bundle_path` when `auto_save` is enabled.
+    fn maybe_auto_save(&mut self) -> Result<bool, McpError> {
+        if !self.auto_save {
+            return Ok(false);
+        }
+        let Some(target) = self.active_bundle_path.clone() else {
+            return Ok(false);
+        };
+        let Some(scene) = self.scene.as_mut() else {
+            return Ok(false);
+        };
+        scene.modified_epoch_ms = now_epoch_ms();
+        collect_bundled_fonts(scene, &self.font_manager, &mut self.assets);
+        save_bundle(&target, scene, &self.assets)?;
+        self.undo.mark_saved();
+        eprintln!("[mosyn-mcp] auto-saved {}", target.display());
+        Ok(true)
     }
 
     // ------------------------------------------------------------------------
@@ -242,6 +301,9 @@ impl McpServer {
             None
         };
 
+        if let Some(a) = opt_bool(args, "auto_save") {
+            self.auto_save = a;
+        }
         let id = scene.id;
         self.scene = Some(scene);
         self.active_bundle_path = saved_path.clone();
@@ -255,6 +317,7 @@ impl McpServer {
             "height": height,
             "fps": f64::from(fphs) / 100.0,
             "duration_ms": duration_ms,
+            "auto_save": self.auto_save,
             "saved_path": saved_path.map(|p| p.display().to_string())
         }))
     }
@@ -264,6 +327,9 @@ impl McpServer {
         let path = self.policy.validate_path(raw_path, &["dmproj"])?;
         let loaded = load_bundle(&path)?;
         let restored = restore_bundled_fonts(&loaded.assets, &mut self.font_manager);
+        if let Some(a) = opt_bool(args, "auto_save") {
+            self.auto_save = a;
+        }
         let summary = scene_info_json(&loaded.scene);
         self.scene = Some(loaded.scene);
         self.active_bundle_path = Some(path.clone());
@@ -272,6 +338,7 @@ impl McpServer {
         Ok(json!({
             "path": path.display().to_string(),
             "restored_fonts": restored,
+            "auto_save": self.auto_save,
             "scene": summary
         }))
     }
@@ -321,6 +388,7 @@ impl McpServer {
                     .unwrap_or(Value::Null),
             );
             obj.insert("dirty".to_string(), Value::Bool(self.undo.is_dirty()));
+            obj.insert("auto_save".to_string(), Value::Bool(self.auto_save));
         }
         Ok(info)
     }
@@ -1596,6 +1664,13 @@ fn layer_summary_json(index: usize, el: &SceneElement, include_nested: bool) -> 
         }
     }
     obj
+}
+
+fn read_auto_save_env() -> bool {
+    match std::env::var("MOSYN_AUTO_SAVE") {
+        Ok(v) => !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"),
+        Err(_) => true,
+    }
 }
 
 fn now_epoch_ms() -> i64 {

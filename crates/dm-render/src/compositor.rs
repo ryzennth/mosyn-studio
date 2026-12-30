@@ -889,6 +889,22 @@ impl OffscreenRenderer {
             .readback_rgba8(&targets.present_srgb.texture, targets.width(), targets.height())
     }
 
+    /// Reads back the linear premultiplied `Rgba16Float` active frame buffer and converts it
+    /// cleanly to **straight (unpremultiplied) sRGB `RGBA8`** bytes (`width * height * 4`)
+    /// suitable for lossless PNG encoding with zero dark fringe on transparent edges.
+    pub fn readback_linear_srgb_straight_rgba8(&self) -> Result<Vec<u8>, RenderError> {
+        let targets = self
+            .targets
+            .as_ref()
+            .ok_or(RenderError::InvalidDimensions { width: 0, height: 0 })?;
+        let linear_pixels = self.gpu.readback_rgba16f(
+            &targets.active().texture,
+            targets.width(),
+            targets.height(),
+        )?;
+        Ok(linear_premul_to_srgb_straight_rgba8(&linear_pixels))
+    }
+
     pub fn linear_view(&self) -> Option<&wgpu::TextureView> {
         self.targets.as_ref().map(|t| &t.active().view)
     }
@@ -2081,6 +2097,37 @@ fn matrix_scale_xy(m: &Mat4) -> (f32, f32) {
     let sx = (m.cols[0][0] * m.cols[0][0] + m.cols[0][1] * m.cols[0][1]).sqrt();
     let sy = (m.cols[1][0] * m.cols[1][0] + m.cols[1][1] * m.cols[1][1]).sqrt();
     (sx.max(0.01), sy.max(0.01))
+}
+
+/// Converts linear premultiplied RGBA pixels (`[r*a, g*a, b*a, a]`) directly into
+/// **straight (unpremultiplied) sRGB `RGBA8`** bytes for PNG export.
+/// Prevents dark fringes around semi-transparent edges and zeroes RGB when `alpha <= 1e-6`.
+pub fn linear_premul_to_srgb_straight_rgba8(pixels: &[[f32; 4]]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(pixels.len() * 4);
+    for px in pixels {
+        let a = if px[3].is_finite() {
+            px[3].clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if a <= 1e-6 {
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            continue;
+        }
+        let unpremul = |c: f32| -> f32 {
+            if c.is_finite() {
+                (c / a).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        };
+        let r = (linear_to_srgb_f32(unpremul(px[0])) * 255.0).round() as u8;
+        let g = (linear_to_srgb_f32(unpremul(px[1])) * 255.0).round() as u8;
+        let b = (linear_to_srgb_f32(unpremul(px[2])) * 255.0).round() as u8;
+        let a8 = (a * 255.0).round() as u8;
+        out.extend_from_slice(&[r, g, b, a8]);
+    }
+    out
 }
 
 fn linear_to_srgb_f32(c: f32) -> f32 {

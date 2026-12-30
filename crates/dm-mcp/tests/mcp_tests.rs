@@ -281,3 +281,114 @@ fn mcp_stdio_roundtrip_writes_only_jsonrpc_to_stdout() {
         assert_eq!(parsed["jsonrpc"], "2.0");
     }
 }
+
+#[test]
+fn mcp_auto_save_writes_atomically_on_mutations_and_respects_disable() {
+    use dm_storage::load_bundle;
+
+    let dir = TempDir::new().expect("tempdir");
+    let bundle_path = dir.path().join("live_sync_test.dmproj");
+    let policy = PathPolicy::confined_to(dir.path()).expect("confined policy");
+    let mut server = McpServer::new(policy);
+
+    // 1. Create project with auto_save enabled (default)
+    let created = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "create_project",
+                "arguments": {
+                    "title": "Live Sync Demo",
+                    "width": 1280,
+                    "height": 720,
+                    "fps": 30,
+                    "duration_ms": 5000,
+                    "save_path": bundle_path.display().to_string(),
+                    "auto_save": true
+                }
+            }
+        }),
+    );
+    assert_eq!(created["result"]["isError"], false);
+
+    // 2. add_layer (text) -> must auto-save immediately to disk
+    let added = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "add_layer",
+                "arguments": { "layer_type": "text", "label": "Live Title", "text": "Hello" }
+            }
+        }),
+    );
+    assert_eq!(added["result"]["isError"], false);
+    let add_payload: Value =
+        serde_json::from_str(added["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(add_payload["auto_saved"], true);
+    let layer_id = add_payload["id"].as_u64().unwrap();
+
+    let disk_after_add = load_bundle(&bundle_path).expect("load after add_layer");
+    assert_eq!(disk_after_add.scene.elements.len(), 1);
+    assert_eq!(disk_after_add.scene.elements[0].label, "Live Title");
+
+    // 3. set_text -> must auto-save updated text immediately
+    let set_txt = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "set_text",
+                "arguments": { "layer_id": layer_id, "content": "Live from MCP!" }
+            }
+        }),
+    );
+    assert_eq!(set_txt["result"]["isError"], false);
+    let disk_after_text = load_bundle(&bundle_path).expect("load after set_text");
+    assert_eq!(
+        disk_after_text.scene.elements[0].text.as_ref().unwrap().content,
+        "Live from MCP!"
+    );
+
+    // 4. add_effect -> must auto-save effect stack immediately
+    let add_fx = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "add_effect",
+                "arguments": { "layer_id": layer_id, "effect_id": "color_exposure", "params": { "exposure": 0.6 } }
+            }
+        }),
+    );
+    assert_eq!(add_fx["result"]["isError"], false);
+    let disk_after_fx = load_bundle(&bundle_path).expect("load after add_effect");
+    assert_eq!(disk_after_fx.scene.elements[0].effects.len(), 1);
+
+    // 5. Disabling auto_save stops automatic disk writes
+    server.set_auto_save(false);
+    let muted_add = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "add_layer",
+                "arguments": { "layer_type": "shape", "label": "Unsaved Shape" }
+            }
+        }),
+    );
+    assert_eq!(muted_add["result"]["isError"], false);
+    let disk_unchanged = load_bundle(&bundle_path).expect("load after disabled auto_save");
+    assert_eq!(disk_unchanged.scene.elements.len(), 1, "disk should not update when auto_save is false");
+}

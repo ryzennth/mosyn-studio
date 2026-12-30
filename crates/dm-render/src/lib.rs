@@ -8,7 +8,9 @@ pub mod pipeline;
 pub mod tessellate;
 pub mod text;
 
-pub use compositor::{OffscreenRenderer, OffscreenTarget, PingPongTargets};
+pub use compositor::{
+    linear_premul_to_srgb_straight_rgba8, OffscreenRenderer, OffscreenTarget, PingPongTargets,
+};
 pub use error::RenderError;
 pub use pipeline::{
     blend_mode_id, ColorPipeline, BASE_WGSL, BLEND_WGSL, EDGE_BLUR_WGSL, KAWASE_BLUR_WGSL,

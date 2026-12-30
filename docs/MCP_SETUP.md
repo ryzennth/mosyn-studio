@@ -19,6 +19,7 @@ Keep `assets/` reachable (either run next to `assets/`, inside the repo root, or
 ## Security Options
 
 - `--root <dir>` (or env `MOSYN_MCP_ROOT`): Confines all project, XML, preview PNG, and media export paths strictly inside `<dir>` (blocks path traversal `..`, symlink escapes, and `.git/` access).
+- `MOSYN_AUTO_SAVE=1` (enabled by default; disable with `MOSYN_AUTO_SAVE=0` or `--no-auto-save`, or pass `"auto_save": true|false` to `create_project` / `open_project`): Automatically performs an atomic save to the active `.dmproj` after every mutating tool call so **Mosyn Studio**'s **Live Sync** toolbar toggle hot-reloads AI edits in real time.
 - All write tools (`create_project`, `save_project`, `export_xml_template`, `render_preview_frame`, `export_media`) refuse to overwrite existing files unless `"overwrite": true` is explicitly passed.
 - Debug logs are written exclusively to **`stderr`** so `stdout` carries clean JSON-RPC 2.0 frames only.
 
