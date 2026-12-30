@@ -8,11 +8,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use dm_core::{
     AddElementCommand, BatchAddCommand, BatchRemoveCommand, BatchReplaceCommand, BlendingMode,
-    Color, Easing, EffectCategory, EffectParamValue, EffectRef, ElementId, ElementTag, FillType,
-    GroupElementsCommand, GroupMode, Keyable, Keyframe, LiveShapeKind, LiveShapeRef, MediaInfo,
-    ParamControl, Quat, ReorderElementCommand, Scene, SceneElement, SceneElementType, SliderType,
-    StyledText, StyledTextAlign, TextBoxMode, TextCaseTransform, TextVerticalAlign, TypewriterUnit,
-    UndoStack, UngroupElementCommand, Vec2, Vec3, Vec4,
+    CameraProperties, CameraType, Color, Easing, EffectCategory, EffectParamValue, EffectRef,
+    ElementId, ElementTag, FillType, GroupElementsCommand, GroupMode, Keyable, Keyframe,
+    LiveShapeKind, LiveShapeRef, MediaInfo, ParamControl, Quat, ReorderElementCommand, Scene,
+    SceneElement, SceneElementType, SliderType, StyledText, StyledTextAlign, TextBoxMode,
+    TextCaseTransform, TextVerticalAlign, TypewriterUnit, UndoStack, UngroupElementCommand, Vec2,
+    Vec3, Vec4,
 };
 use dm_media::{
     collect_scene_audio_clips, preflight_ffmpeg, probe_media, start_export, ExportContainer,
@@ -192,6 +193,7 @@ impl McpServer {
                 | "group_layers"
                 | "ungroup_layer"
                 | "set_transform"
+                | "set_camera"
                 | "set_keyframe"
                 | "keyframe_effect_param"
                 | "batch_keyframes"
@@ -225,6 +227,7 @@ impl McpServer {
             "ungroup_layer" => self.tool_ungroup_layer(args),
             // Animation & Style
             "set_transform" => self.tool_set_transform(args),
+            "set_camera" => self.tool_set_camera(args),
             "set_keyframe" => self.tool_set_keyframe(args),
             "keyframe_effect_param" => self.tool_keyframe_effect_param(args),
             "batch_keyframes" => self.tool_batch_keyframes(args),
@@ -581,18 +584,23 @@ impl McpServer {
                         .ok_or_else(|| bad_arg("parent_id", "must be integer or null"))?,
                 )
             };
-            // Validate parenting on root scene before committing snapshot.
             if root_id == layer_id {
-                scene.set_parent(layer_id, new_parent)?;
-                let fresh = scene
-                    .element(root_id)
-                    .ok_or(McpError::LayerNotFound(root_id))?
-                    .clone();
-                after_root.parent = fresh.parent;
-                // Restore original temporarily so BatchReplaceCommand tracks the exact transition.
-                if let Some(orig) = scene.element_mut(root_id) {
-                    orig.parent = before_root.parent;
+                if let Some(p) = new_parent {
+                    if scene.element(p).is_none() {
+                        return Err(McpError::LayerNotFound(p));
+                    }
+                    if scene.would_create_cycle(layer_id, p) {
+                        return Err(McpError::Core(dm_core::CoreError::ParentCycle {
+                            child: layer_id,
+                            parent: p,
+                        }));
+                    }
                 }
+                after_root.parent = new_parent;
+            } else if let Some(sub) = after_root.nested_scene.as_deref_mut() {
+                sub.set_parent(layer_id, new_parent)?;
+            } else {
+                return Err(McpError::LayerNotFound(layer_id));
             }
         }
 
@@ -717,6 +725,111 @@ impl McpServer {
     // ------------------------------------------------------------------------
     // Animation & Style tools
     // ------------------------------------------------------------------------
+
+    fn tool_set_camera(&mut self, args: &Value) -> Result<Value, McpError> {
+        let layer_id = req_u64(args, "layer_id")?;
+        let scene = self.scene.as_mut().ok_or(McpError::NoProjectLoaded)?;
+        let (_, before_root) = snapshot_root_of(scene, layer_id)?;
+        let mut after_root = before_root.clone();
+        let el = find_in_root_mut(&mut after_root, layer_id)
+            .ok_or(McpError::LayerNotFound(layer_id))?;
+
+        if el.element_type != SceneElementType::Camera {
+            return Err(bad_arg(
+                "layer_id",
+                format!(
+                    "layer {layer_id} is {:?}, expected a camera layer",
+                    el.element_type
+                ),
+            ));
+        }
+
+        let cam = el
+            .camera_properties
+            .get_or_insert_with(CameraProperties::default);
+
+        if let Some(ct_str) = opt_str(args, "camera_type") {
+            cam.camera_type = parse_enum::<CameraType>(ct_str, "camera_type")?;
+        }
+        if let Some(fov) = opt_f64(args, "fov") {
+            let f = finite_f32(fov, "fov")?;
+            if !(10.0..=140.0).contains(&f) {
+                return Err(bad_arg("fov", "must be within [10.0, 140.0] degrees"));
+            }
+            cam.fov.value = f;
+        }
+        if let Some(b) = opt_bool(args, "focus_blur_enabled") {
+            cam.focus_blur_enabled = b;
+        }
+        if let Some(v) = opt_f64(args, "focus_blur_strength") {
+            let f = finite_f32(v, "focus_blur_strength")?;
+            if f < 0.0 {
+                return Err(bad_arg("focus_blur_strength", "must be >= 0.0"));
+            }
+            cam.focus_blur_strength.value = f;
+        }
+        if let Some(v) = opt_f64(args, "focus_depth_of_field") {
+            let f = finite_f32(v, "focus_depth_of_field")?;
+            if f < 1.0 {
+                return Err(bad_arg("focus_depth_of_field", "must be >= 1.0"));
+            }
+            cam.focus_depth_of_field.value = f;
+        }
+        if let Some(v) = opt_f64(args, "focus_distance") {
+            let f = finite_f32(v, "focus_distance")?;
+            if f < 0.0 {
+                return Err(bad_arg("focus_distance", "must be >= 0.0"));
+            }
+            cam.focus_distance.value = f;
+        }
+        if let Some(b) = opt_bool(args, "fog_enabled") {
+            cam.fog_enabled = b;
+        }
+        if let Some(c_str) = opt_str(args, "fog_color") {
+            cam.fog_color.value = parse_color(c_str)?;
+        }
+        let fog_range_touched = args.get("fog_near_z").is_some() || args.get("fog_far_z").is_some();
+        if let Some(v) = opt_f64(args, "fog_near_z") {
+            cam.fog_near_z.value = finite_f32(v, "fog_near_z")?;
+        }
+        if let Some(v) = opt_f64(args, "fog_far_z") {
+            cam.fog_far_z.value = finite_f32(v, "fog_far_z")?;
+        }
+        if fog_range_touched && cam.fog_far_z.value <= cam.fog_near_z.value {
+            return Err(bad_arg(
+                "fog_far_z",
+                format!(
+                    "must be greater than fog_near_z ({})",
+                    cam.fog_near_z.value
+                ),
+            ));
+        }
+
+        let resp = json!({
+            "layer_id": layer_id,
+            "camera_properties": {
+                "camera_type": cam.camera_type,
+                "fov": cam.fov.value,
+                "focus_blur_enabled": cam.focus_blur_enabled,
+                "focus_blur_strength": cam.focus_blur_strength.value,
+                "focus_depth_of_field": cam.focus_depth_of_field.value,
+                "focus_distance": cam.focus_distance.value,
+                "fog_enabled": cam.fog_enabled,
+                "fog_color": cam.fog_color.value.to_hex(),
+                "fog_near_z": cam.fog_near_z.value,
+                "fog_far_z": cam.fog_far_z.value
+            }
+        });
+
+        self.undo.execute(
+            scene,
+            Box::new(BatchReplaceCommand::new(
+                "Set Camera",
+                vec![(before_root, after_root)],
+            )),
+        )?;
+        Ok(resp)
+    }
 
     fn tool_set_transform(&mut self, args: &Value) -> Result<Value, McpError> {
         let layer_id = req_u64(args, "layer_id")?;

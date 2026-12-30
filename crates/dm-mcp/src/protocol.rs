@@ -2,7 +2,7 @@
 
 use serde_json::{json, Value};
 
-/// Returns the JSON array of all 33 MCP tool definitions exposed by `MosynMCP`.
+/// Returns the JSON array of all 34 MCP tool definitions exposed by `MosynMCP`.
 pub fn tool_definitions() -> Value {
     Value::Array(vec![
         // --- Project ---
@@ -124,7 +124,7 @@ pub fn tool_definitions() -> Value {
                     "out_ms": { "type": "integer" },
                     "loop_media": { "type": "boolean" },
                     "tag": { "type": "string" },
-                    "parent_id": { "type": ["integer", "null"] }
+                    "parent_id": { "type": ["integer", "null"], "description": "Parent layer ID within the same scene scope (root or same nested group), or null to unparent." }
                 },
                 "required": ["layer_id"]
             }
@@ -188,6 +188,27 @@ pub fn tool_definitions() -> Value {
             }
         }),
         // --- Animation & Style ---
+        json!({
+            "name": "set_camera",
+            "description": "Configure camera_properties (camera_type, fov, Depth-of-Field, and fog) on a camera layer. Only provided fields are updated.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "layer_id": { "type": "integer" },
+                    "camera_type": { "type": "string", "enum": ["perspective", "orthographic"] },
+                    "fov": { "type": "number", "minimum": 10, "maximum": 140 },
+                    "focus_blur_enabled": { "type": "boolean" },
+                    "focus_blur_strength": { "type": "number", "minimum": 0 },
+                    "focus_depth_of_field": { "type": "number", "minimum": 1 },
+                    "focus_distance": { "type": "number", "minimum": 0 },
+                    "fog_enabled": { "type": "boolean" },
+                    "fog_color": { "type": "string", "description": "Fog color (#RRGGBB, #RRGGBBAA, or rgba(r,g,b,a))." },
+                    "fog_near_z": { "type": "number" },
+                    "fog_far_z": { "type": "number" }
+                },
+                "required": ["layer_id"]
+            }
+        }),
         json!({
             "name": "set_transform",
             "description": "Set constant transform values on a layer (location, pivot, scale, orientation, size, rotation, opacity, skew).",

@@ -705,26 +705,39 @@ impl Scene {
     }
 
     /// Sets `child.parent = parent` while preventing self-parenting and cycles.
+    ///
+    /// Supports layers at the root level and layers inside nested groups (parenting
+    /// inside a group is strictly scoped to that group's `nested_scene` so isolated
+    /// group rendering and XML round-trips remain valid).
     pub fn set_parent(
         &mut self,
         child: ElementId,
         parent: Option<ElementId>,
     ) -> Result<(), CoreError> {
-        if self.element(child).is_none() {
-            return Err(CoreError::ElementNotFound(child));
-        }
-        if let Some(p) = parent {
-            if self.element(p).is_none() {
-                return Err(CoreError::ElementNotFound(p));
+        if self.element(child).is_some() {
+            if let Some(p) = parent {
+                if self.element(p).is_none() {
+                    return Err(CoreError::ElementNotFound(p));
+                }
+                if self.would_create_cycle(child, p) {
+                    return Err(CoreError::ParentCycle { child, parent: p });
+                }
             }
-            if self.would_create_cycle(child, p) {
-                return Err(CoreError::ParentCycle { child, parent: p });
+            if let Some(el) = self.element_mut(child) {
+                el.parent = parent;
+            }
+            return Ok(());
+        }
+        for el in &mut self.elements {
+            if let Some(sub) = el.nested_scene.as_deref_mut() {
+                match sub.set_parent(child, parent) {
+                    Ok(()) => return Ok(()),
+                    Err(CoreError::ElementNotFound(missing)) if missing == child => continue,
+                    Err(e) => return Err(e),
+                }
             }
         }
-        if let Some(el) = self.element_mut(child) {
-            el.parent = parent;
-        }
-        Ok(())
+        Err(CoreError::ElementNotFound(child))
     }
 
     pub fn would_create_cycle(&self, child: ElementId, candidate_parent: ElementId) -> bool {
@@ -740,38 +753,55 @@ impl Scene {
     }
 
     /// Resolves world-space transform matrix for an element including its parent hierarchy.
+    ///
+    /// When called on the root scene with an element inside a nested group, combines the
+    /// enclosing group's world matrix with the child's local-group world matrix.
     pub fn resolve_world_matrix(
         &self,
         id: ElementId,
         scene_time_ms: f64,
     ) -> Result<Mat4, CoreError> {
-        let mut chain = Vec::new();
-        let mut visited = HashSet::new();
-        let mut cursor = Some(id);
-        while let Some(curr) = cursor {
-            if !visited.insert(curr) {
-                return Err(CoreError::ParentCycle {
-                    child: id,
-                    parent: curr,
-                });
+        if self.element(id).is_some() {
+            let mut chain = Vec::new();
+            let mut visited = HashSet::new();
+            let mut cursor = Some(id);
+            while let Some(curr) = cursor {
+                if !visited.insert(curr) {
+                    return Err(CoreError::ParentCycle {
+                        child: id,
+                        parent: curr,
+                    });
+                }
+                let el = self.element(curr).ok_or(CoreError::ElementNotFound(curr))?;
+                chain.push(el);
+                cursor = el.parent;
             }
-            let el = self.element(curr).ok_or(CoreError::ElementNotFound(curr))?;
-            chain.push(el);
-            cursor = el.parent;
+            let mut world = Mat4::IDENTITY;
+            for (depth, el) in chain.into_iter().rev().enumerate() {
+                let eff_time = quantize_layer_time_ms(el, scene_time_ms);
+                let local_t = el.local_time_ms(eff_time);
+                let local = el.transform.evaluate(local_t).local_matrix();
+                if depth > 0 {
+                    if let Some((wx, wy, wr, ws)) = parenting_helper_weights(el, local_t) {
+                        world = blend_parent_matrix(world, wx, wy, wr, ws);
+                    }
+                }
+                world = world.mul(local);
+            }
+            return Ok(world);
         }
-        let mut world = Mat4::IDENTITY;
-        for (depth, el) in chain.into_iter().rev().enumerate() {
-            let eff_time = quantize_layer_time_ms(el, scene_time_ms);
-            let local_t = el.local_time_ms(eff_time);
-            let local = el.transform.evaluate(local_t).local_matrix();
-            if depth > 0 {
-                if let Some((wx, wy, wr, ws)) = parenting_helper_weights(el, local_t) {
-                    world = blend_parent_matrix(world, wx, wy, wr, ws);
+        for el in &self.elements {
+            if let Some(sub) = el.nested_scene.as_deref() {
+                if sub.element_deep(id).is_some() {
+                    let group_world = self.resolve_world_matrix(el.id, scene_time_ms)?;
+                    let eff_time = quantize_layer_time_ms(el, scene_time_ms);
+                    let group_local_t = el.local_time_ms(eff_time);
+                    let child_world = sub.resolve_world_matrix(id, group_local_t)?;
+                    return Ok(group_world.mul(child_world));
                 }
             }
-            world = world.mul(local);
         }
-        Ok(world)
+        Err(CoreError::ElementNotFound(id))
     }
 
     pub fn reorder_element(&mut self, from: usize, to: usize) -> Result<(), CoreError> {

@@ -42,7 +42,7 @@ fn mcp_full_lifecycle_create_edit_animate_effect_xml_and_render() {
         json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
     );
     let tools = tools_resp["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 33, "expected 33 MCP tools (26 original + 7 Stage 1)");
+    assert_eq!(tools.len(), 34, "expected 34 MCP tools (33 prior + set_camera)");
     for expected in [
         "create_project",
         "open_project",
@@ -59,6 +59,7 @@ fn mcp_full_lifecycle_create_edit_animate_effect_xml_and_render() {
         "group_layers",
         "ungroup_layer",
         "set_transform",
+        "set_camera",
         "set_keyframe",
         "keyframe_effect_param",
         "batch_keyframes",
@@ -1092,4 +1093,243 @@ fn mcp_stage1_effect_keyframes_batch_undo_measure_text_and_collect_assets() {
         .find(|e| e.label == "Badge")
         .unwrap();
     assert_eq!(badge.fill_media.as_deref(), Some("assets/badge.png"));
+}
+
+#[test]
+fn mcp_set_camera_and_grouped_parent_id_with_cycle_check() {
+    let dir = TempDir::new().unwrap();
+    let policy = PathPolicy::confined_to(dir.path()).unwrap();
+    let mut server = McpServer::new(policy);
+
+    let bundle_path = dir.path().join("cam_parent.dmproj");
+    let xml_path = dir.path().join("cam_parent.xml");
+
+    let created = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "create_project", "arguments": {
+                "title": "Camera & Parent", "width": 640, "height": 360, "fps": 30,
+                "duration_ms": 4000, "auto_duration": false,
+                "save_path": bundle_path.display().to_string(),
+                "overwrite": true
+            }}
+        }),
+    );
+    assert_eq!(created["result"]["isError"], false, "create failed: {created}");
+
+    // 1. Add camera layer and shape layer.
+    let cam_resp = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "add_layer", "arguments": {
+                "layer_type": "camera", "label": "Main Cam"
+            }}
+        }),
+    );
+    let cam_id = serde_json::from_str::<Value>(cam_resp["result"]["content"][0]["text"].as_str().unwrap())
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+
+    let shape_resp = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": { "name": "add_layer", "arguments": {
+                "layer_type": "shape", "label": "Child Card"
+            }}
+        }),
+    );
+    let child_id = serde_json::from_str::<Value>(shape_resp["result"]["content"][0]["text"].as_str().unwrap())
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+
+    // Error when targeting a non-camera layer.
+    let wrong_target = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": { "name": "set_camera", "arguments": {
+                "layer_id": child_id, "fov": 60.0
+            }}
+        }),
+    );
+    assert_eq!(wrong_target["result"]["isError"], true);
+
+    // Error on invalid FOV & fog range.
+    let bad_fov = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+            "params": { "name": "set_camera", "arguments": {
+                "layer_id": cam_id, "fov": 200.0
+            }}
+        }),
+    );
+    assert_eq!(bad_fov["result"]["isError"], true);
+
+    let bad_fog = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 6, "method": "tools/call",
+            "params": { "name": "set_camera", "arguments": {
+                "layer_id": cam_id, "fog_near_z": 1000.0, "fog_far_z": 500.0
+            }}
+        }),
+    );
+    assert_eq!(bad_fog["result"]["isError"], true);
+
+    // Valid set_camera updating camera_type, fov, DoF, and fog.
+    let set_cam = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": { "name": "set_camera", "arguments": {
+                "layer_id": cam_id,
+                "camera_type": "orthographic",
+                "fov": 65.0,
+                "focus_blur_enabled": true,
+                "focus_blur_strength": 12.5,
+                "focus_depth_of_field": 250.0,
+                "focus_distance": 1200.0,
+                "fog_enabled": true,
+                "fog_color": "#112233FF",
+                "fog_near_z": 400.0,
+                "fog_far_z": 2800.0
+            }}
+        }),
+    );
+    assert_eq!(set_cam["result"]["isError"], false, "set_camera failed: {set_cam}");
+    let cam_json: Value =
+        serde_json::from_str(set_cam["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let cp = &cam_json["camera_properties"];
+    assert_eq!(cp["camera_type"], "orthographic");
+    assert!((cp["fov"].as_f64().unwrap() - 65.0).abs() < 1e-4);
+    assert_eq!(cp["focus_blur_enabled"], true);
+    assert!((cp["focus_blur_strength"].as_f64().unwrap() - 12.5).abs() < 1e-4);
+    assert!((cp["focus_depth_of_field"].as_f64().unwrap() - 250.0).abs() < 1e-4);
+    assert!((cp["focus_distance"].as_f64().unwrap() - 1200.0).abs() < 1e-4);
+    assert_eq!(cp["fog_enabled"], true);
+    assert_eq!(cp["fog_color"], "#112233FF");
+    assert!((cp["fog_near_z"].as_f64().unwrap() - 400.0).abs() < 1e-4);
+    assert!((cp["fog_far_z"].as_f64().unwrap() - 2800.0).abs() < 1e-4);
+
+    // 2. Add null layer, group [child, null], then parent child -> null INSIDE the group.
+    let null_resp = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 8, "method": "tools/call",
+            "params": { "name": "add_layer", "arguments": {
+                "layer_type": "null", "label": "Rig Null"
+            }}
+        }),
+    );
+    let null_id = serde_json::from_str::<Value>(null_resp["result"]["content"][0]["text"].as_str().unwrap())
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+
+    let grp_resp = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+            "params": { "name": "group_layers", "arguments": {
+                "layer_ids": [child_id, null_id], "mode": "normal", "label": "Rig Group"
+            }}
+        }),
+    );
+    assert_eq!(grp_resp["result"]["isError"], false, "group failed: {grp_resp}");
+
+    // Move null inside group to (100, 50, 0).
+    let tr_resp = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 10, "method": "tools/call",
+            "params": { "name": "set_transform", "arguments": {
+                "layer_id": null_id, "location": [100.0, 50.0, 0.0]
+            }}
+        }),
+    );
+    assert_eq!(tr_resp["result"]["isError"], false, "set_transform failed: {tr_resp}");
+
+    // Parent child -> null inside the group.
+    let par_ok = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 11, "method": "tools/call",
+            "params": { "name": "update_layer", "arguments": {
+                "layer_id": child_id, "parent_id": null_id
+            }}
+        }),
+    );
+    assert_eq!(par_ok["result"]["isError"], false, "grouped parent failed: {par_ok}");
+    let par_json: Value =
+        serde_json::from_str(par_ok["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(par_json["parent"].as_u64(), Some(null_id));
+
+    // Self-parent inside group must fail.
+    let self_par = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 12, "method": "tools/call",
+            "params": { "name": "update_layer", "arguments": {
+                "layer_id": child_id, "parent_id": child_id
+            }}
+        }),
+    );
+    assert_eq!(self_par["result"]["isError"], true);
+
+    // Cycle inside group (null -> child -> null) must fail.
+    let cycle_par = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 13, "method": "tools/call",
+            "params": { "name": "update_layer", "arguments": {
+                "layer_id": null_id, "parent_id": child_id
+            }}
+        }),
+    );
+    assert_eq!(cycle_par["result"]["isError"], true);
+
+    // Save + export XML + verify persisted camera properties & inherited world matrix.
+    let exp_xml = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 14, "method": "tools/call",
+            "params": { "name": "export_xml_template", "arguments": {
+                "path": xml_path.display().to_string(), "overwrite": true
+            }}
+        }),
+    );
+    assert_eq!(exp_xml["result"]["isError"], false);
+
+    let loaded_bundle = dm_storage::load_bundle(&bundle_path).unwrap();
+    let cam_saved = loaded_bundle
+        .scene
+        .element_deep(cam_id)
+        .unwrap()
+        .camera_properties
+        .as_ref()
+        .unwrap();
+    assert_eq!(cam_saved.camera_type, dm_core::CameraType::Orthographic);
+    assert!((cam_saved.fov.value - 65.0).abs() < 1e-4);
+    let w_bundle = loaded_bundle.scene.resolve_world_matrix(child_id, 500.0).unwrap();
+    assert!((w_bundle.cols[3][0] - 100.0).abs() < 1e-3);
+    assert!((w_bundle.cols[3][1] - 50.0).abs() < 1e-3);
+
+    let xml_scene = dm_storage::load_xml_template(&xml_path).unwrap();
+    let cam_xml = xml_scene
+        .element_deep(cam_id)
+        .unwrap()
+        .camera_properties
+        .as_ref()
+        .unwrap();
+    assert_eq!(cam_xml.camera_type, dm_core::CameraType::Orthographic);
+    assert_eq!(cam_xml.fog_enabled, true);
+    let w_xml = xml_scene.resolve_world_matrix(child_id, 500.0).unwrap();
+    assert!((w_xml.cols[3][0] - 100.0).abs() < 1e-3);
+    assert!((w_xml.cols[3][1] - 50.0).abs() < 1e-3);
 }
