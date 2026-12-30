@@ -8,6 +8,7 @@ license.workspace = true
 dm-core.workspace = true
 dm-render.workspace = true
 dm-storage.workspace = true
+image.workspace = true
 cpal.workspace = true
 directories.workspace = true
 ureq.workspace = true

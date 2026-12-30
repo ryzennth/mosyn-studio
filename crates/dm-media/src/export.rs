@@ -1,16 +1,18 @@
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
-use dm_core::Scene;
+use dm_core::{Scene, SceneElementType};
 use dm_render::OffscreenRenderer;
+use dm_storage::resolve_media_path;
 
 use crate::error::MediaError;
-use crate::ffmpeg::{ffmpeg_available, hidden_command};
+use crate::ffmpeg::{hidden_command, preflight_ffmpeg};
+use crate::media_loader::SceneMediaLoader;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportContainer {
@@ -57,6 +59,60 @@ pub struct ExportEffectAsset {
     pub wgsl_source: String,
 }
 
+/// Positioned audio clip included in video/audio export muxing.
+#[derive(Debug, Clone)]
+pub struct ExportAudioClip {
+    pub path: PathBuf,
+    pub start_ms: i32,
+    pub in_ms: i32,
+    pub duration_ms: i32,
+    pub gain: f32,
+}
+
+/// Recursively collects all active audio layers (including nested groups) with timeline offsets.
+pub fn collect_scene_audio_clips(scene: &Scene, project_dir: Option<&Path>) -> Vec<ExportAudioClip> {
+    let mut out = Vec::new();
+    collect_audio_recursive(scene, 0, project_dir, &mut out);
+    out
+}
+
+fn collect_audio_recursive(
+    scene: &Scene,
+    parent_offset_ms: i32,
+    project_dir: Option<&Path>,
+    out: &mut Vec<ExportAudioClip>,
+) {
+    for el in &scene.elements {
+        if el.hidden {
+            continue;
+        }
+        let abs_start = parent_offset_ms.saturating_add(el.start_time_ms);
+        if let Some(nested) = el.nested_scene.as_deref() {
+            collect_audio_recursive(nested, abs_start, project_dir, out);
+        }
+        if el.element_type == SceneElementType::Audio {
+            if let Some(src) = el.audio_src.as_deref() {
+                if !src.trim().is_empty() {
+                    let resolved = resolve_media_path(src, project_dir);
+                    if resolved.is_file() {
+                        let gain = el.gain.evaluate(0.0).max(0.0);
+                        let dur = (el.end_time_ms - el.start_time_ms).max(1);
+                        if gain > 0.0001 {
+                            out.push(ExportAudioClip {
+                                path: resolved,
+                                start_ms: abs_start.max(0),
+                                in_ms: el.in_time_ms.max(0),
+                                duration_ms: dur,
+                                gain,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ExportSettings {
     pub format: ExportContainer,
@@ -67,6 +123,8 @@ pub struct ExportSettings {
     pub crf: u32,
     pub bitrate_kbps: u32,
     pub audio_path: Option<PathBuf>,
+    pub audio_clips: Vec<ExportAudioClip>,
+    pub project_dir: Option<PathBuf>,
     pub duration_ms: i32,
     /// Full effect registry synced identically with live preview (`dm-app`).
     pub effects: Vec<ExportEffectAsset>,
@@ -149,37 +207,114 @@ pub fn start_export(scene: Scene, settings: ExportSettings) -> ExportHandle {
     }
 }
 
+/// Builds the FFmpeg audio `-filter_complex` graph that honors each clip's `start_ms` offset
+/// (`adelay`), trims to `in_ms`/`duration_ms`, pads trailing silence to `whole_dur = dur_sec`
+/// (`apad`), and NEVER uses `-shortest` so video duration stays strictly equal to the composition.
+pub fn build_audio_filter_complex(clips: &[ExportAudioClip], comp_duration_ms: i32) -> String {
+    let total_sec = (f64::from(comp_duration_ms.max(1)) / 1000.0).max(0.001);
+    let mut parts = Vec::new();
+    let mut labels = Vec::new();
+
+    for (idx, clip) in clips.iter().enumerate() {
+        let input_idx = idx + 1;
+        let in_sec = f64::from(clip.in_ms.max(0)) / 1000.0;
+        let dur_sec = f64::from(clip.duration_ms.max(1)) / 1000.0;
+        let out_lbl = format!("[a{idx}]");
+        let mut chain = format!(
+            "[{input_idx}:a]atrim=start={in_sec:.3}:duration={dur_sec:.3},asetpts=PTS-STARTPTS"
+        );
+        if (clip.gain - 1.0).abs() > 0.001 {
+            chain.push_str(&format!(",volume={:.4}", clip.gain.clamp(0.0, 4.0)));
+        }
+        if clip.start_ms > 0 {
+            let d = clip.start_ms;
+            chain.push_str(&format!(",adelay={d}|{d}:all=1"));
+        }
+        chain.push_str(&format!(",apad=whole_dur={total_sec:.3}{out_lbl}"));
+        parts.push(chain);
+        labels.push(out_lbl);
+    }
+
+    if labels.len() == 1 {
+        let single = parts[0].replace(&labels[0], "[aout]");
+        single
+    } else {
+        parts.push(format!(
+            "{}amix=inputs={}:normalize=0:dropout_transition=0,apad=whole_dur={total_sec:.3}[aout]",
+            labels.join(""),
+            labels.len()
+        ));
+        parts.join(";")
+    }
+}
+
+fn resolve_audio_clips(settings: &ExportSettings) -> Vec<ExportAudioClip> {
+    if !settings.audio_clips.is_empty() {
+        return settings.audio_clips.clone();
+    }
+    if let Some(p) = &settings.audio_path {
+        if p.is_file() {
+            return vec![ExportAudioClip {
+                path: p.clone(),
+                start_ms: 0,
+                in_ms: 0,
+                duration_ms: settings.duration_ms.max(1),
+                gain: 1.0,
+            }];
+        }
+    }
+    Vec::new()
+}
+
 fn run_export(
     scene: &Scene,
     settings: &ExportSettings,
     cancel: &AtomicBool,
     tx: &mpsc::Sender<ExportProgress>,
 ) -> Result<u32, MediaError> {
-    if !ffmpeg_available() {
-        return Err(MediaError::FfmpegNotFound);
+    // Preflight checks: FFmpeg location, rawvideo demuxer support, and target encoder.
+    let _report = preflight_ffmpeg(settings.format)?;
+
+    if settings.duration_ms < 1 {
+        return Err(MediaError::InvalidOutput(
+            "Composition duration must be at least 1 ms.".to_string(),
+        ));
     }
+
+    let dur_sec = f64::from(settings.duration_ms) / 1000.0;
+    let audio_clips = resolve_audio_clips(settings);
 
     // Audio-only M4A export.
     if settings.format == ExportContainer::M4aAudio {
-        let Some(audio_src) = &settings.audio_path else {
+        if audio_clips.is_empty() {
             return Err(MediaError::InvalidOutput(
-                "no audio track selected for M4A export".to_string(),
+                "No audio track selected for M4A export.".to_string(),
             ));
-        };
-        let mut child = hidden_command("ffmpeg")
-            .arg("-y")
-            .arg("-v")
-            .arg("error")
-            .arg("-i")
-            .arg(audio_src)
+        }
+        let mut cmd = hidden_command("ffmpeg");
+        cmd.arg("-y").arg("-v").arg("error");
+        // Dummy silent input 0? Reuse 1-based offset cleanly by putting a tiny null video? Even simpler: pass clip 0 directly when 1 clip starts at 0, or offset index.
+        let filter = build_audio_filter_complex(&audio_clips, settings.duration_ms)
+            .replace("[1:a]", "[0:a]")
+            .replace("[2:a]", "[1:a]")
+            .replace("[3:a]", "[2:a]")
+            .replace("[4:a]", "[3:a]");
+        for clip in &audio_clips {
+            cmd.arg("-i").arg(&clip.path);
+        }
+        cmd.arg("-filter_complex")
+            .arg(filter)
+            .arg("-map")
+            .arg("[aout]")
             .arg("-t")
-            .arg(format!("{:.3}", f64::from(settings.duration_ms.max(100)) / 1000.0))
+            .arg(format!("{dur_sec:.3}"))
             .arg("-c:a")
             .arg("aac")
             .arg("-b:a")
             .arg(format!("{}k", settings.bitrate_kbps.max(64)))
-            .arg(&settings.output_path)
-            .spawn()?;
+            .arg(&settings.output_path);
+
+        let mut child = cmd.stderr(Stdio::piped()).spawn()?;
 
         loop {
             if cancel.load(Ordering::Acquire) {
@@ -204,10 +339,11 @@ fn run_export(
     let w = (settings.width.max(16) / 2) * 2;
     let h = (settings.height.max(16) / 2) * 2;
     let fps = settings.fps.clamp(1.0, 120.0);
-    let dur_sec = f64::from(settings.duration_ms.max(100)) / 1000.0;
+    // Respect exact composition duration (e.g. 150ms @ 60fps -> 9 frames, never silently bumped to 60).
     let total_frames = ((dur_sec * fps).round() as u32).max(1);
 
     let mut renderer = OffscreenRenderer::new_headless()?;
+    let mut media_loader = SceneMediaLoader::default();
     // Parity with live preview: register the exact same effects and font atlases on the export renderer.
     for fx in &settings.effects {
         renderer.register_effect_lazy(fx.schema.clone(), fx.wgsl_source.clone());
@@ -231,10 +367,21 @@ fn run_export(
         .arg("-i")
         .arg("pipe:0");
 
-    if let Some(audio) = &settings.audio_path {
-        if matches!(settings.format, ExportContainer::Mp4H264 | ExportContainer::WebmVp9) {
-            cmd.arg("-i").arg(audio).arg("-shortest");
+    let has_mux_audio = !audio_clips.is_empty()
+        && matches!(settings.format, ExportContainer::Mp4H264 | ExportContainer::WebmVp9);
+    if has_mux_audio {
+        for clip in &audio_clips {
+            cmd.arg("-i").arg(&clip.path);
         }
+        let filter = build_audio_filter_complex(&audio_clips, settings.duration_ms);
+        cmd.arg("-filter_complex")
+            .arg(filter)
+            .arg("-map")
+            .arg("0:v:0")
+            .arg("-map")
+            .arg("[aout]");
+        // Strictly preserve full composition duration instead of truncating with `-shortest`.
+        cmd.arg("-t").arg(format!("{dur_sec:.3}"));
     }
 
     match settings.format {
@@ -245,7 +392,7 @@ fn run_export(
                 .arg("yuv420p")
                 .arg("-crf")
                 .arg(settings.crf.clamp(12, 40).to_string());
-            if settings.audio_path.is_some() {
+            if has_mux_audio {
                 cmd.arg("-c:a")
                     .arg("aac")
                     .arg("-b:a")
@@ -262,7 +409,7 @@ fn run_export(
                 .arg(settings.crf.clamp(15, 50).to_string())
                 .arg("-b:v")
                 .arg("0");
-            if settings.audio_path.is_some() {
+            if has_mux_audio {
                 cmd.arg("-c:a").arg("libopus");
             }
             cmd.arg(&settings.output_path);
@@ -276,7 +423,7 @@ fn run_export(
             let parent = settings
                 .output_path
                 .parent()
-                .unwrap_or_else(|| std::path::Path::new("."));
+                .unwrap_or_else(|| Path::new("."));
             let stem = settings
                 .output_path
                 .file_stem()
@@ -308,6 +455,12 @@ fn run_export(
         }
 
         let t_ms = (f64::from(f) / fps) * 1000.0;
+        media_loader.sync_scene_media_textures(
+            &mut renderer,
+            scene,
+            t_ms,
+            settings.project_dir.as_deref(),
+        );
         renderer.render_scene(scene, t_ms, w, h)?;
         let rgba = renderer.readback_present_rgba8()?;
         stdin.write_all(&rgba)?;

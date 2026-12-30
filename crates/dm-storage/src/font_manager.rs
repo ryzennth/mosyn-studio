@@ -715,15 +715,29 @@ fn read_font_metadata_from_file(path: &Path) -> Result<(String, String), Storage
     Ok((family, style))
 }
 
-/// Bundles all imported custom fonts referenced by `Text` layers into `assets/fonts/...`
-/// so `.dmproj` projects stay portable across machines.
+/// Bundles all imported custom and built-in fonts referenced by `Text` layers
+/// (recursively traversing `Group`, `Mask Group`, and `Exclude Group` nested scenes)
+/// into `assets/fonts/...` so `.dmproj` projects stay portable across machines.
 pub fn collect_bundled_fonts(
     scene: &Scene,
     font_manager: &FontManager,
     assets: &mut BTreeMap<String, Vec<u8>>,
 ) -> usize {
     let mut bundled = 0_usize;
+    collect_bundled_fonts_recursive(scene, font_manager, assets, &mut bundled);
+    bundled
+}
+
+fn collect_bundled_fonts_recursive(
+    scene: &Scene,
+    font_manager: &FontManager,
+    assets: &mut BTreeMap<String, Vec<u8>>,
+    bundled: &mut usize,
+) {
     for el in &scene.elements {
+        if let Some(nested) = el.nested_scene.as_deref() {
+            collect_bundled_fonts_recursive(nested, font_manager, assets, bundled);
+        }
         if el.element_type != SceneElementType::Text {
             continue;
         }
@@ -736,13 +750,12 @@ pub fn collect_bundled_fonts(
                 if !assets.contains_key(&key) {
                     if let Ok(bytes) = font_manager.read_font_bytes(entry) {
                         assets.insert(key, bytes);
-                        bundled += 1;
+                        *bundled += 1;
                     }
                 }
             }
         }
     }
-    bundled
 }
 
 /// Restores bundled custom fonts from `assets/fonts/...` inside a loaded `.dmproj` archive

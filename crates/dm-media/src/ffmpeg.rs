@@ -41,6 +41,95 @@ pub fn ffprobe_available() -> bool {
         .is_ok_and(|s| s.success())
 }
 
+/// Result of running [`preflight_ffmpeg`] before starting an export job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FfmpegPreflightReport {
+    pub executable: String,
+    pub supports_rawvideo: bool,
+    pub encoder_name: String,
+    pub encoder_available: bool,
+}
+
+/// Resolves the active `ffmpeg` executable path from `PATH` (for clear diagnostics).
+pub fn find_ffmpeg_executable() -> Option<String> {
+    let cmd_name = if cfg!(windows) { "where" } else { "which" };
+    let out = hidden_command(cmd_name).arg("ffmpeg").output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map(str::to_string)
+}
+
+/// Verifies FFmpeg executable presence, `rawvideo` demuxer support, and the target encoder
+/// before spawning an export pipeline. Returns actionable remediation guidance on failure.
+pub fn preflight_ffmpeg(
+    format: crate::export::ExportContainer,
+) -> Result<FfmpegPreflightReport, MediaError> {
+    use crate::export::ExportContainer;
+
+    if !ffmpeg_available() {
+        return Err(MediaError::InvalidOutput(
+            "FFmpeg executable not found on PATH. Install a full FFmpeg build (e.g. `winget install Gyan.FFmpeg`), restart Mosyn Studio / MosynMCP, and retry.".to_string(),
+        ));
+    }
+
+    let executable = find_ffmpeg_executable().unwrap_or_else(|| "ffmpeg".to_string());
+
+    let needs_rawvideo = format != ExportContainer::M4aAudio;
+    let supports_rawvideo = if needs_rawvideo {
+        let out = hidden_command("ffmpeg")
+            .arg("-hide_banner")
+            .arg("-demuxers")
+            .output()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        out.status.success() && text.contains("rawvideo")
+    } else {
+        true
+    };
+    if !supports_rawvideo {
+        return Err(MediaError::InvalidOutput(format!(
+            "FFmpeg at '{executable}' does not support 'rawvideo' input demuxing (minimal/stripped build detected). Install a standard full FFmpeg build (e.g. Gyan.FFmpeg) and place it earlier on PATH."
+        )));
+    }
+
+    let encoder_name = match format {
+        ExportContainer::Mp4H264 => "libx264",
+        ExportContainer::WebmVp9 => "libvpx-vp9",
+        ExportContainer::Gif => "gif",
+        ExportContainer::PngSequence => "png",
+        ExportContainer::M4aAudio => "aac",
+    };
+
+    let enc_out = hidden_command("ffmpeg")
+        .arg("-hide_banner")
+        .arg("-encoders")
+        .output()?;
+    let enc_text = String::from_utf8_lossy(&enc_out.stdout);
+    let encoder_available = enc_out.status.success()
+        && enc_text.lines().any(|line| {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            parts.len() >= 2 && parts[1] == encoder_name
+        });
+
+    if !encoder_available {
+        return Err(MediaError::InvalidOutput(format!(
+            "FFmpeg at '{executable}' is missing required encoder '{encoder_name}' for {} export. Install a full FFmpeg build with '{encoder_name}' enabled and retry.",
+            format.label()
+        )));
+    }
+
+    Ok(FfmpegPreflightReport {
+        executable,
+        supports_rawvideo,
+        encoder_name: encoder_name.to_string(),
+        encoder_available,
+    })
+}
+
 /// Probed metadata for an imported media file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MediaMetadata {

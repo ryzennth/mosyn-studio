@@ -295,11 +295,19 @@ struct GpuFontAtlas {
 /// using offscreen ping-pong render passes for all 29 [`BlendingMode`]s.
 ///
 /// Can run headless (export/thumbnails/tests) or share an `egui-wgpu` device for zero-copy preview.
+struct GpuMediaTexture {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    width: u32,
+    height: u32,
+}
+
 pub struct OffscreenRenderer {
     gpu: GpuPipelines,
     targets: Option<PingPongTargets>,
     font_bytes: HashMap<String, Vec<u8>>,
     font_atlases: HashMap<(String, u32), GpuFontAtlas>,
+    media_textures: HashMap<String, GpuMediaTexture>,
 }
 
 impl OffscreenRenderer {
@@ -575,7 +583,100 @@ impl OffscreenRenderer {
             targets: None,
             font_bytes: HashMap::new(),
             font_atlases: HashMap::new(),
+            media_textures: HashMap::new(),
         }
+    }
+
+    /// Uploads or replaces a straight sRGB `RGBA8` media texture (PNG/JPG/decoded video frame).
+    /// Shaders sample it with `is_srgb_tex = 1.0`, converting cleanly to linear premultiplied alpha.
+    pub fn set_media_texture_rgba8(&mut self, key: String, width: u32, height: u32, rgba: &[u8]) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        let expected = (width as usize)
+            .saturating_mul(height as usize)
+            .saturating_mul(4);
+        if rgba.len() < expected {
+            return;
+        }
+        let data = &rgba[..expected];
+        let needs_alloc = self
+            .media_textures
+            .get(&key)
+            .is_none_or(|t| t.width != width || t.height != height);
+        if needs_alloc {
+            let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("dm_media_texture"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            self.gpu.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width * 4),
+                    rows_per_image: Some(height),
+                },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            self.media_textures.insert(
+                key,
+                GpuMediaTexture {
+                    texture,
+                    view,
+                    width,
+                    height,
+                },
+            );
+        } else if let Some(existing) = self.media_textures.get(&key) {
+            self.gpu.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &existing.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width * 4),
+                    rows_per_image: Some(height),
+                },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+    }
+
+    pub fn has_media_texture(&self, key: &str) -> bool {
+        self.media_textures.contains_key(key)
+    }
+
+    pub fn clear_media_textures(&mut self) {
+        self.media_textures.clear();
     }
 
     /// Registers raw `.ttf`/`.otf` font bytes under a key (e.g. `"family::style"` or `"__default__"`).
@@ -942,6 +1043,7 @@ impl OffscreenRenderer {
         targets.reset_active();
         let gpu = &self.gpu;
         let font_atlases = &self.font_atlases;
+        let media_textures = &self.media_textures;
 
         let mut encoder = gpu
             .device
@@ -1051,6 +1153,7 @@ impl OffscreenRenderer {
                     mvp,
                     opacity,
                     font_atlases,
+                    media_textures,
                     &text_draws,
                 )?;
                 if !ok {
@@ -1109,15 +1212,35 @@ impl OffscreenRenderer {
                 if mesh.is_empty() {
                     continue;
                 }
-                let uniforms = build_element_uniforms(el, local_t, mvp, opacity);
-                gpu.encode_mesh_draw(
-                    &mut encoder,
-                    &targets.layer_msaa.view,
-                    &targets.layer.view,
-                    true,
-                    &mesh,
-                    &uniforms,
-                );
+                let mut uniforms = build_element_uniforms(el, local_t, mvp, opacity);
+                if el.fill_type == FillType::Media {
+                    if let Some(mt) = el.fill_media.as_deref().and_then(|k| media_textures.get(k)) {
+                        uniforms.params[0] = 4.0;
+                        let media_aspect = mt.width.max(1) as f32 / mt.height.max(1) as f32;
+                        uniforms.media_aspect = [1.0, media_aspect, 0.0, 1.0];
+                        gpu.encode_mesh_draw_with_tex(
+                            &mut encoder,
+                            &targets.layer_msaa.view,
+                            &targets.layer.view,
+                            true,
+                            &mesh,
+                            &uniforms,
+                            &mt.view,
+                        );
+                    } else {
+                        // Missing or unloaded media: draw nothing rather than a misleading solid white box.
+                        continue;
+                    }
+                } else {
+                    gpu.encode_mesh_draw(
+                        &mut encoder,
+                        &targets.layer_msaa.view,
+                        &targets.layer.view,
+                        true,
+                        &mesh,
+                        &uniforms,
+                    );
+                }
             }
 
             // Execute applied data-driven effects via ping-pong passes (`layer` <-> `blur_scratch`).
@@ -2171,6 +2294,7 @@ fn encode_group_into_layer(
     group_mvp: Mat4,
     group_opacity: f32,
     font_atlases: &HashMap<(String, u32), GpuFontAtlas>,
+    media_textures: &HashMap<String, GpuMediaTexture>,
     text_draws: &HashMap<u64, ((String, u32), Mesh2D, Option<(Mesh2D, Color, [f32; 2])>)>,
 ) -> Result<bool, RenderError> {
     if sub_scene.elements.is_empty() {
@@ -2255,8 +2379,19 @@ fn encode_group_into_layer(
             if mesh.is_empty() {
                 return Ok(false);
             }
-            let u = build_element_uniforms(child, child_lt, child_mvp, child_op);
-            gpu.encode_mesh_draw(enc, msaa_v, resolve_v, true, &mesh, &u);
+            let mut u = build_element_uniforms(child, child_lt, child_mvp, child_op);
+            if child.fill_type == FillType::Media {
+                if let Some(mt) = child.fill_media.as_deref().and_then(|k| media_textures.get(k)) {
+                    u.params[0] = 4.0;
+                    let media_aspect = mt.width.max(1) as f32 / mt.height.max(1) as f32;
+                    u.media_aspect = [1.0, media_aspect, 0.0, 1.0];
+                    gpu.encode_mesh_draw_with_tex(enc, msaa_v, resolve_v, true, &mesh, &u, &mt.view);
+                } else {
+                    return Ok(false);
+                }
+            } else {
+                gpu.encode_mesh_draw(enc, msaa_v, resolve_v, true, &mesh, &u);
+            }
             Ok(true)
         }
     };

@@ -246,7 +246,7 @@ pub fn tool_definitions() -> Value {
         }),
         json!({
             "name": "set_text",
-            "description": "Update text content and typography settings on a text layer.",
+            "description": "Update text content and typography settings on a text layer. Setting 'color' also updates fill_color when fill_type is color/none so the change renders immediately (gradient/media fills are preserved; use set_fill_or_blend to override fill mode).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -274,7 +274,7 @@ pub fn tool_definitions() -> Value {
         }),
         json!({
             "name": "set_fill_or_blend",
-            "description": "Set fill type/color/gradient and blending mode (29 modes) or clipping mask on a layer.",
+            "description": "Set fill type/color/gradient and blending mode (29 modes) or clipping mask on a layer. For text layers with fill_type=color, fill_color overrides and syncs text color; use this tool when switching away from gradient/media fills.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

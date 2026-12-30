@@ -3,7 +3,10 @@ use std::io::Cursor;
 use std::path::Path;
 
 use dm_core::{Color, SceneElementType};
-use dm_media::{start_export, ExportContainer, ExportEffectAsset, ExportSettings};
+use dm_media::{
+    collect_scene_audio_clips, start_export, ExportContainer, ExportEffectAsset, ExportSettings,
+    SceneMediaLoader,
+};
 use dm_render::OffscreenRenderer;
 use dm_storage::atomic_write_bytes;
 use egui::{self, RichText};
@@ -26,7 +29,35 @@ fn collect_export_assets(ctrl: &EditorController) -> (Vec<ExportEffectAsset>, Ve
     let mut fonts: Vec<(String, Vec<u8>)> = Vec::new();
     let mut seen_keys = HashSet::new();
     let mut default_bytes: Option<Vec<u8>> = None;
-    for el in &ctrl.scene.elements {
+    collect_fonts_recursive(
+        &ctrl.scene,
+        &ctrl.font_manager,
+        &mut seen_keys,
+        &mut default_bytes,
+        &mut fonts,
+    );
+    if default_bytes.is_none() {
+        if let Some(def) = ctrl.font_manager.find_font("Segoe UI", "Regular") {
+            default_bytes = ctrl.font_manager.read_font_bytes(def).ok();
+        }
+    }
+    if let Some(db) = default_bytes {
+        fonts.push(("__default__".to_string(), db));
+    }
+    (effects, fonts)
+}
+
+fn collect_fonts_recursive(
+    scene: &dm_core::Scene,
+    font_manager: &dm_storage::FontManager,
+    seen_keys: &mut HashSet<String>,
+    default_bytes: &mut Option<Vec<u8>>,
+    fonts: &mut Vec<(String, Vec<u8>)>,
+) {
+    for el in &scene.elements {
+        if let Some(nested) = el.nested_scene.as_deref() {
+            collect_fonts_recursive(nested, font_manager, seen_keys, default_bytes, fonts);
+        }
         if el.element_type != SceneElementType::Text {
             continue;
         }
@@ -37,13 +68,10 @@ fn collect_export_assets(ctrl: &EditorController) -> (Vec<ExportEffectAsset>, Ve
                 txt.font_style.to_lowercase()
             );
             if seen_keys.insert(fk.clone()) {
-                if let Some(entry) = ctrl
-                    .font_manager
-                    .find_font(&txt.font_family, &txt.font_style)
-                {
-                    if let Ok(bytes) = ctrl.font_manager.read_font_bytes(entry) {
+                if let Some(entry) = font_manager.find_font(&txt.font_family, &txt.font_style) {
+                    if let Ok(bytes) = font_manager.read_font_bytes(entry) {
                         if default_bytes.is_none() {
-                            default_bytes = Some(bytes.clone());
+                            *default_bytes = Some(bytes.clone());
                         }
                         fonts.push((fk, bytes));
                     }
@@ -51,15 +79,6 @@ fn collect_export_assets(ctrl: &EditorController) -> (Vec<ExportEffectAsset>, Ve
             }
         }
     }
-    if default_bytes.is_none() {
-        if let Some(def) = ctrl.font_manager.find_font("Segoe UI", "Regular") {
-            default_bytes = ctrl.font_manager.read_font_bytes(def).ok();
-        }
-    }
-    if let Some(db) = default_bytes {
-        fonts.push(("__default__".to_string(), db));
-    }
-    (effects, fonts)
 }
 
 /// Builds a tidy default PNG filename for the current playhead frame.
@@ -108,6 +127,10 @@ pub fn export_current_frame_png(
     for (key, bytes) in fonts {
         renderer.register_font_bytes(key, bytes);
     }
+
+    let mut media_loader = SceneMediaLoader::default();
+    let project_dir = ctrl.active_bundle_path.as_deref().and_then(Path::parent);
+    media_loader.sync_scene_media_textures(&mut renderer, &scene, ctrl.playhead_ms, project_dir);
 
     renderer
         .render_scene(&scene, ctrl.playhead_ms, width, height)
@@ -339,11 +362,14 @@ pub fn show_export_dialog(ctrl: &mut EditorController, ctx: &egui::Context) {
                         .clicked()
                     {
                         if let Some(out_path) = ctrl.export_path.clone() {
-                            let audio_path = ctrl
-                                .scene
-                                .elements
-                                .iter()
-                                .find_map(|e| e.audio_src.as_deref().map(std::path::PathBuf::from));
+                            let project_dir = ctrl
+                                .active_bundle_path
+                                .as_deref()
+                                .and_then(Path::parent)
+                                .map(Path::to_path_buf);
+                            let audio_clips =
+                                collect_scene_audio_clips(&ctrl.scene, project_dir.as_deref());
+                            let audio_path = audio_clips.first().map(|c| c.path.clone());
                             let (effects, fonts) = collect_export_assets(ctrl);
                             let settings = ExportSettings {
                                 format: ctrl.export_format,
@@ -354,6 +380,8 @@ pub fn show_export_dialog(ctrl: &mut EditorController, ctx: &egui::Context) {
                                 crf: ctrl.export_crf,
                                 bitrate_kbps: ctrl.export_bitrate_kbps,
                                 audio_path,
+                                audio_clips,
+                                project_dir,
                                 duration_ms: ctrl.scene.total_time_ms,
                                 effects,
                                 fonts,

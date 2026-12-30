@@ -725,16 +725,17 @@ impl Scene {
         Ok(())
     }
 
-    /// Recomputes `total_time_ms` to fit all layers (minimum `1000 ms`).
-    /// When `auto_duration` is `true`, shrinks and expands to match the furthest layer end.
-    /// When `auto_duration` is `false`, only expands so existing layers are never clipped.
+    /// Recomputes `total_time_ms` to fit all layers.
+    /// When `auto_duration` is `true`, shrinks and expands to match the furthest layer end (minimum `1000 ms`).
+    /// When `auto_duration` is `false`, respects the explicit composition duration without forcing a 1000 ms floor,
+    /// only expanding if a layer extends past `total_time_ms`.
     pub fn recompute_duration_to_fit_layers(&mut self) {
-        const MIN_SCENE_MS: i32 = 1000;
+        const MIN_AUTO_SCENE_MS: i32 = 1000;
         let max_end = self.elements.iter().map(|e| e.end_time_ms).max().unwrap_or(0);
         let new_total = if self.auto_duration {
-            max_end.max(MIN_SCENE_MS)
+            max_end.max(MIN_AUTO_SCENE_MS)
         } else {
-            self.total_time_ms.max(max_end).max(MIN_SCENE_MS)
+            self.total_time_ms.max(max_end).max(1)
         };
         self.total_time_ms = new_total;
         self.re_timing_out_mark_ms = new_total;

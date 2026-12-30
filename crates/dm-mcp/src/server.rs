@@ -14,7 +14,10 @@ use dm_core::{
     TextCaseTransform, TextVerticalAlign, TypewriterUnit, UndoStack, UngroupElementCommand, Vec2,
     Vec3, Vec4, Quat,
 };
-use dm_media::{probe_media, start_export, ExportContainer, ExportEffectAsset, ExportSettings};
+use dm_media::{
+    collect_scene_audio_clips, preflight_ffmpeg, probe_media, start_export, ExportContainer,
+    ExportEffectAsset, ExportSettings, SceneMediaLoader,
+};
 use dm_render::OffscreenRenderer;
 use dm_storage::{
     collect_bundled_fonts, export_scene_to_xml, import_scene_from_xml, load_bundle,
@@ -39,6 +42,7 @@ pub struct McpServer {
     effect_registry: EffectRegistry,
     font_manager: FontManager,
     renderer: Option<OffscreenRenderer>,
+    media_loader: SceneMediaLoader,
     policy: PathPolicy,
     auto_save: bool,
 }
@@ -56,6 +60,7 @@ impl McpServer {
             effect_registry,
             font_manager,
             renderer: None,
+            media_loader: SceneMediaLoader::default(),
             policy,
             auto_save,
         }
@@ -479,9 +484,14 @@ impl McpServer {
         let mut el = SceneElement::new(id, label, el_type);
 
         let start_ms = opt_i64(args, "start_ms").unwrap_or(0).clamp(0, 86_400_000) as i32;
+        let min_end = if scene.auto_duration {
+            start_ms + 100
+        } else {
+            start_ms + 1
+        };
         let end_ms = opt_i64(args, "end_ms")
             .unwrap_or(i64::from(scene.total_time_ms))
-            .clamp(i64::from(start_ms + 100), 86_400_000) as i32;
+            .clamp(i64::from(min_end), 86_400_000) as i32;
         el.start_time_ms = start_ms;
         el.end_time_ms = end_ms;
         el.in_time_ms = 0;
@@ -858,7 +868,14 @@ impl McpServer {
             txt.size.value = finite_f32(v, "size")?.max(1.0);
         }
         if let Some(s) = opt_str(args, "color") {
-            txt.color.value = parse_color(s)?;
+            let col = parse_color(s)?;
+            txt.color.value = col;
+            // Keep solid fill color in sync so color changes appear immediately in preview & export.
+            // Gradient/Media fills are intentionally preserved; use `set_fill_or_blend` to switch fill mode.
+            if matches!(el.fill_type, FillType::Color | FillType::None) {
+                el.fill_type = FillType::Color;
+                el.fill_color.value = col;
+            }
         }
         if let Some(s) = opt_str(args, "align") {
             txt.align = parse_enum::<StyledTextAlign>(s, "align")?;
@@ -917,7 +934,13 @@ impl McpServer {
             el.fill_type = parse_enum::<FillType>(s, "fill_type")?;
         }
         if let Some(s) = opt_str(args, "fill_color") {
-            el.fill_color.value = parse_color(s)?;
+            let col = parse_color(s)?;
+            el.fill_color.value = col;
+            if el.element_type == SceneElementType::Text && el.fill_type == FillType::Color {
+                if let Some(txt) = el.text.as_mut() {
+                    txt.color.value = col;
+                }
+            }
         }
         if let Some(s) = opt_str(args, "blending_mode") {
             let normalized = s.replace('_', "-");
@@ -1122,11 +1145,17 @@ impl McpServer {
                 reason: "failed to initialize headless renderer".to_string(),
             })?;
 
-        // Sync used fonts for parity with desktop preview/export.
+        // Sync used fonts (recursively across nested groups) & media textures for preview/export parity.
         sync_scene_fonts(&scene, &self.font_manager, renderer);
+        let project_dir = self
+            .active_bundle_path
+            .as_deref()
+            .and_then(Path::parent);
+        self.media_loader
+            .sync_scene_media_textures(renderer, &scene, time_ms, project_dir);
 
         renderer.render_scene(&scene, time_ms, w, h)?;
-        let rgba = renderer.readback_present_rgba8()?;
+        let rgba = renderer.readback_linear_srgb_straight_rgba8()?;
         write_png_rgba8(&out_path, w, h, &rgba)?;
 
         Ok(json!({
@@ -1170,10 +1199,22 @@ impl McpServer {
         let crf = opt_u64(args, "crf").unwrap_or(23).clamp(12, 50) as u32;
         let bitrate_kbps = opt_u64(args, "bitrate_kbps").unwrap_or(192).clamp(64, 512) as u32;
 
-        let audio_path = scene
-            .elements
-            .iter()
-            .find_map(|e| e.audio_src.as_deref().map(PathBuf::from));
+        let preflight = preflight_ffmpeg(format).map_err(|e| {
+            eprintln!("[mosyn-mcp] FFmpeg preflight failed for {fmt_str}: {e}");
+            e
+        })?;
+        eprintln!(
+            "[mosyn-mcp] FFmpeg preflight OK: {} (rawvideo={}, encoder={})",
+            preflight.executable, preflight.supports_rawvideo, preflight.encoder_name
+        );
+
+        let project_dir = self
+            .active_bundle_path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf);
+        let audio_clips = collect_scene_audio_clips(&scene, project_dir.as_deref());
+        let audio_path = audio_clips.first().map(|c| c.path.clone());
         let effects = self
             .effect_registry
             .iter()
@@ -1193,6 +1234,8 @@ impl McpServer {
             crf,
             bitrate_kbps,
             audio_path,
+            audio_clips,
+            project_dir,
             duration_ms: scene.total_time_ms,
             effects,
             fonts,
@@ -1278,7 +1321,29 @@ fn collect_font_bytes_for_scene(scene: &Scene, mgr: &FontManager) -> Vec<(String
     let mut fonts = Vec::new();
     let mut seen = HashSet::new();
     let mut default_bytes = None;
+    collect_font_bytes_recursive(scene, mgr, &mut seen, &mut default_bytes, &mut fonts);
+    if default_bytes.is_none() {
+        if let Some(entry) = mgr.find_font("Inter", "Regular") {
+            default_bytes = mgr.read_font_bytes(entry).ok();
+        }
+    }
+    if let Some(db) = default_bytes {
+        fonts.push(("__default__".to_string(), db));
+    }
+    fonts
+}
+
+fn collect_font_bytes_recursive(
+    scene: &Scene,
+    mgr: &FontManager,
+    seen: &mut HashSet<String>,
+    default_bytes: &mut Option<Vec<u8>>,
+    fonts: &mut Vec<(String, Vec<u8>)>,
+) {
     for el in &scene.elements {
+        if let Some(nested) = el.nested_scene.as_deref() {
+            collect_font_bytes_recursive(nested, mgr, seen, default_bytes, fonts);
+        }
         if let Some(txt) = &el.text {
             let fk = format!(
                 "{}::{}",
@@ -1289,7 +1354,7 @@ fn collect_font_bytes_for_scene(scene: &Scene, mgr: &FontManager) -> Vec<(String
                 if let Some(entry) = mgr.find_font(&txt.font_family, &txt.font_style) {
                     if let Ok(bytes) = mgr.read_font_bytes(entry) {
                         if default_bytes.is_none() {
-                            default_bytes = Some(bytes.clone());
+                            *default_bytes = Some(bytes.clone());
                         }
                         fonts.push((fk, bytes));
                     }
@@ -1297,15 +1362,6 @@ fn collect_font_bytes_for_scene(scene: &Scene, mgr: &FontManager) -> Vec<(String
             }
         }
     }
-    if default_bytes.is_none() {
-        if let Some(entry) = mgr.find_font("Inter", "Regular") {
-            default_bytes = mgr.read_font_bytes(entry).ok();
-        }
-    }
-    if let Some(db) = default_bytes {
-        fonts.push(("__default__".to_string(), db));
-    }
-    fonts
 }
 
 fn sync_scene_fonts(scene: &Scene, mgr: &FontManager, renderer: &mut OffscreenRenderer) {

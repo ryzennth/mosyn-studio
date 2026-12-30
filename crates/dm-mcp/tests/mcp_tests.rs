@@ -392,3 +392,321 @@ fn mcp_auto_save_writes_atomically_on_mutations_and_respects_disable() {
     let disk_unchanged = load_bundle(&bundle_path).expect("load after disabled auto_save");
     assert_eq!(disk_unchanged.scene.elements.len(), 1, "disk should not update when auto_save is false");
 }
+
+fn read_png_rgba_and_dims(path: &std::path::Path) -> (u32, u32, Vec<u8>) {
+    let file = fs::File::open(path).expect("open png");
+    let decoder = png::Decoder::new(std::io::BufReader::new(file));
+    let mut reader = decoder.read_info().expect("read png info");
+    let mut buf = vec![0_u8; reader.output_buffer_size().expect("buf size")];
+    let info = reader.next_frame(&mut buf).expect("decode png frame");
+    buf.truncate(info.buffer_size());
+    (info.width, info.height, buf)
+}
+
+#[test]
+fn mcp_bugfixes_media_png_mp4_grouped_font_color_late_audio_and_150ms_seq() {
+    use dm_media::{extract_audio_pcm_f32, ffmpeg_available, ffprobe_available, hidden_command, preflight_ffmpeg, probe_media, ExportContainer};
+
+    if !ffmpeg_available() || !ffprobe_available() {
+        eprintln!("Skipping FFmpeg-dependent bugfix integration test.");
+        return;
+    }
+
+    // 0. FFmpeg preflight check
+    let pf = preflight_ffmpeg(ExportContainer::Mp4H264).expect("preflight mp4");
+    assert!(pf.supports_rawvideo);
+    assert!(pf.encoder_available);
+    assert_eq!(pf.encoder_name, "libx264");
+
+    let dir = TempDir::new().expect("tempdir");
+
+    // Create a 160x160 transparent PNG with a solid red square in the center (80x80).
+    let png_src = dir.path().join("badge.png");
+    {
+        let mut rgba = vec![0_u8; 160 * 160 * 4];
+        for y in 40..120 {
+            for x in 40..120 {
+                let off = (y * 160 + x) * 4;
+                rgba[off] = 255;
+                rgba[off + 1] = 0;
+                rgba[off + 2] = 0;
+                rgba[off + 3] = 255;
+            }
+        }
+        let f = fs::File::create(&png_src).unwrap();
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(f), 160, 160);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().unwrap();
+        w.write_image_data(&rgba).unwrap();
+    }
+
+    // Create a 1s MP4 that is BLUE for 0..0.5s and GREEN for 0.5..1.0s.
+    let mp4_src = dir.path().join("blue_green.mp4");
+    let st = hidden_command("ffmpeg")
+        .arg("-y").arg("-v").arg("error")
+        .arg("-f").arg("lavfi").arg("-i").arg("color=c=blue:s=160x160:d=0.5:r=10")
+        .arg("-f").arg("lavfi").arg("-i").arg("color=c=green:s=160x160:d=0.5:r=10")
+        .arg("-filter_complex").arg("[0:v][1:v]concat=n=2:v=1:a=0[v]")
+        .arg("-map").arg("[v]")
+        .arg("-c:v").arg("libx264").arg("-pix_fmt").arg("yuv420p")
+        .arg(&mp4_src)
+        .status().expect("generate mp4");
+    assert!(st.success());
+
+    // === TEST 1: Transparent PNG + MP4 seek across save/reopen/XML ===
+    {
+        let mut srv = McpServer::new(PathPolicy::confined_to(dir.path()).unwrap());
+        let proj = dir.path().join("media_test.dmproj");
+        call_json(&mut srv, json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "create_project", "arguments": {
+                "title": "Media Test", "width": 320, "height": 320, "fps": 10, "duration_ms": 1000,
+                "background": "#101018FF", "save_path": proj.display().to_string()
+            }}
+        }));
+        let add_png = call_json(&mut srv, json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "add_layer", "arguments": {
+                "layer_type": "media", "label": "Red Badge", "media_path": png_src.display().to_string(),
+                "start_ms": 0, "end_ms": 1000
+            }}
+        }));
+        assert_eq!(add_png["result"]["isError"], false);
+
+        let p_png = dir.path().join("frame_png.png");
+        let r1 = call_json(&mut srv, json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": { "name": "render_preview_frame", "arguments": {
+                "time_ms": 0, "output_path": p_png.display().to_string(), "width": 320, "height": 320, "overwrite": true
+            }}
+        }));
+        assert_eq!(r1["result"]["isError"], false, "{r1}");
+        let (w, h, buf) = read_png_rgba_and_dims(&p_png);
+        assert_eq!((w, h), (320, 320));
+        // Transparent outer edge of PNG inside the 200x200 quad must show dark background, NOT white!
+        let edge_off = ((160 - 80) * 320 + (160 - 80)) * 4;
+        assert!(buf[edge_off] < 60 && buf[edge_off + 1] < 60 && buf[edge_off + 2] < 80,
+            "PNG transparent border must show dark bg, got {:?}", &buf[edge_off..edge_off + 4]);
+        // Center of PNG must be RED, NOT white!
+        let ctr_off = (160 * 320 + 160) * 4;
+        assert!(buf[ctr_off] > 200 && buf[ctr_off + 1] < 40 && buf[ctr_off + 2] < 40,
+            "PNG center must be red, got {:?}", &buf[ctr_off..ctr_off + 4]);
+
+        // Replace with MP4 and check 2 timestamps (100ms=blue, 750ms=green)
+        let mut srv2 = McpServer::new(PathPolicy::confined_to(dir.path()).unwrap());
+        let proj_mp4 = dir.path().join("mp4_test.dmproj");
+        call_json(&mut srv2, json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "create_project", "arguments": {
+                "title": "MP4 Test", "width": 320, "height": 320, "fps": 10, "duration_ms": 1000,
+                "background": "#000000FF", "save_path": proj_mp4.display().to_string()
+            }}
+        }));
+        call_json(&mut srv2, json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "add_layer", "arguments": {
+                "layer_type": "media", "label": "BG Video", "media_path": mp4_src.display().to_string(),
+                "start_ms": 0, "end_ms": 1000
+            }}
+        }));
+        let xml_path = dir.path().join("mp4_test.xml");
+        call_json(&mut srv2, json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": { "name": "export_xml_template", "arguments": { "path": xml_path.display().to_string() }}
+        }));
+
+        // Reopen in a fresh MCP server via XML import to verify persistence across sessions!
+        let mut srv3 = McpServer::new(PathPolicy::confined_to(dir.path()).unwrap());
+        let imp = call_json(&mut srv3, json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "import_xml_template", "arguments": { "path": xml_path.display().to_string() }}
+        }));
+        assert_eq!(imp["result"]["isError"], false, "{imp}");
+
+        let f_blue = dir.path().join("mp4_t100.png");
+        let f_green = dir.path().join("mp4_t750.png");
+        call_json(&mut srv3, json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "render_preview_frame", "arguments": {
+                "time_ms": 100, "output_path": f_blue.display().to_string(), "width": 320, "height": 320, "overwrite": true
+            }}
+        }));
+        call_json(&mut srv3, json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": { "name": "render_preview_frame", "arguments": {
+                "time_ms": 750, "output_path": f_green.display().to_string(), "width": 320, "height": 320, "overwrite": true
+            }}
+        }));
+        let (_, _, b_buf) = read_png_rgba_and_dims(&f_blue);
+        let (_, _, g_buf) = read_png_rgba_and_dims(&f_green);
+        let c = (160 * 320 + 160) * 4;
+        assert!(b_buf[c + 2] > 180 && b_buf[c] < 60 && b_buf[c + 1] < 60,
+            "MP4 t=100ms must be blue, got {:?}", &b_buf[c..c + 4]);
+        assert!(g_buf[c + 1] > 100 && g_buf[c] < 60 && g_buf[c + 2] < 60,
+            "MP4 t=750ms must be green, got {:?}", &g_buf[c..c + 4]);
+    }
+
+    // === TEST 2: Grouped non-default font bundled + set_text(color) visible immediately ===
+    {
+        let mut srv = McpServer::new(PathPolicy::confined_to(dir.path()).unwrap());
+        let proj = dir.path().join("grouped_font.dmproj");
+        call_json(&mut srv, json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "create_project", "arguments": {
+                "title": "Grouped Font", "width": 480, "height": 200, "fps": 30, "duration_ms": 2000,
+                "background": "#000000FF", "save_path": proj.display().to_string()
+            }}
+        }));
+        let added = call_json(&mut srv, json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "add_layer", "arguments": {
+                "layer_type": "text", "label": "Lime Title", "text": "HELLO"
+            }}
+        }));
+        let tid = serde_json::from_str::<Value>(added["result"]["content"][0]["text"].as_str().unwrap()).unwrap()["id"].as_u64().unwrap();
+        call_json(&mut srv, json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": { "name": "set_text", "arguments": {
+                "layer_id": tid, "content": "██████", "font_family": "Playfair Display",
+                "font_style": "Italic", "size": 120, "color": "#D1FC47FF"
+            }}
+        }));
+        call_json(&mut srv, json!({
+            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": { "name": "group_layers", "arguments": {
+                "layer_ids": [tid], "mode": "normal", "label": "Title Group"
+            }}
+        }));
+        let saved = call_json(&mut srv, json!({
+            "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+            "params": { "name": "save_project", "arguments": {} }
+        }));
+        assert_eq!(saved["result"]["isError"], false);
+        // Verify the actual `.dmproj` archive contains the bundled Playfair Display font
+        // (whether added during `group_layers` auto-save or explicit `save_project`).
+        let loaded_proj = dm_storage::load_bundle(&proj).expect("load grouped font bundle");
+        let font_keys: Vec<&String> = loaded_proj
+            .assets
+            .keys()
+            .filter(|k| k.starts_with("fonts/"))
+            .collect();
+        assert!(
+            font_keys.iter().any(|k| k.to_lowercase().contains("playfair")),
+            "expected Playfair Display font bundled inside .dmproj, got {font_keys:?}"
+        );
+
+        // Reopen in fresh process/server and verify lime #D1FC47 pixels render (NOT white!)
+        let mut srv2 = McpServer::new(PathPolicy::confined_to(dir.path()).unwrap());
+        call_json(&mut srv2, json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "open_project", "arguments": { "path": proj.display().to_string() }}
+        }));
+        let out_png = dir.path().join("grouped_text.png");
+        call_json(&mut srv2, json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "render_preview_frame", "arguments": {
+                "time_ms": 0, "output_path": out_png.display().to_string(), "width": 480, "height": 200, "overwrite": true
+            }}
+        }));
+        let (_, _, t_buf) = read_png_rgba_and_dims(&out_png);
+        let found_lime = t_buf.chunks_exact(4).any(|px| {
+            px[0] > 160 && px[1] > 200 && px[2] < 120 && px[3] > 200
+        });
+        assert!(found_lime, "expected lime (#D1FC47) text pixels from set_text(color) inside group!");
+    }
+
+    // === TEST 3: 20s composition with 8s audio starting at 12,000ms stays full 20s ===
+    {
+        let wav_src = dir.path().join("tone_8s.wav");
+        let st = hidden_command("ffmpeg")
+            .arg("-y").arg("-v").arg("error")
+            .arg("-f").arg("lavfi").arg("-i").arg("sine=frequency=440:duration=8:sample_rate=16000")
+            .arg(&wav_src)
+            .status().expect("generate 8s wav");
+        assert!(st.success());
+
+        let mut srv = McpServer::new(PathPolicy::confined_to(dir.path()).unwrap());
+        call_json(&mut srv, json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "create_project", "arguments": {
+                "title": "Late Audio 20s", "width": 64, "height": 64, "fps": 5, "duration_ms": 20000,
+                "auto_duration": false, "background": "#203040FF"
+            }}
+        }));
+        call_json(&mut srv, json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "add_layer", "arguments": {
+                "layer_type": "shape", "label": "BG", "start_ms": 0, "end_ms": 20000
+            }}
+        }));
+        call_json(&mut srv, json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": { "name": "add_layer", "arguments": {
+                "layer_type": "audio", "label": "Late Tone", "media_path": wav_src.display().to_string(),
+                "start_ms": 12000, "end_ms": 20000
+            }}
+        }));
+        let out_mp4 = dir.path().join("late_audio_20s.mp4");
+        let exp = call_json(&mut srv, json!({
+            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": { "name": "export_media", "arguments": {
+                "format": "mp4", "output_path": out_mp4.display().to_string(),
+                "width": 64, "height": 64, "fps": 5, "overwrite": true
+            }}
+        }));
+        assert_eq!(exp["result"]["isError"], false, "export 20s failed: {exp}");
+        let meta = probe_media(&out_mp4).expect("probe 20s mp4");
+        assert!(meta.duration_ms >= 19_800, "expected full ~20s MP4, got {} ms", meta.duration_ms);
+        assert!(meta.has_audio);
+
+        let pcm = extract_audio_pcm_f32(&out_mp4, 8000, 1).expect("extract pcm");
+        let early = &pcm.samples[0..(8000 * 10).min(pcm.samples.len())];
+        let late_start = (8000 * 13).min(pcm.samples.len());
+        let late_end = (8000 * 19).min(pcm.samples.len());
+        let late = &pcm.samples[late_start..late_end];
+        let rms = |s: &[f32]| -> f32 {
+            if s.is_empty() { return 0.0; }
+            (s.iter().map(|v| v * v).sum::<f32>() / s.len() as f32).sqrt()
+        };
+        assert!(rms(early) < 0.005, "0-10s must be silent, got rms={}", rms(early));
+        assert!(rms(late) > 0.05, "13-19s must contain tone, got rms={}", rms(late));
+    }
+
+    // === TEST 4: 150ms auto_duration=false @ 60fps png_sequence outputs EXACTLY 9 frames ===
+    {
+        let mut srv = McpServer::new(PathPolicy::confined_to(dir.path()).unwrap());
+        call_json(&mut srv, json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "create_project", "arguments": {
+                "title": "Short 150ms", "width": 64, "height": 64, "fps": 60, "duration_ms": 150,
+                "auto_duration": false, "background": "#336699FF"
+            }}
+        }));
+        call_json(&mut srv, json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "add_layer", "arguments": {
+                "layer_type": "shape", "label": "Flash"
+            }}
+        }));
+        let seq_dir = dir.path().join("seq150");
+        fs::create_dir_all(&seq_dir).unwrap();
+        let seq_out = seq_dir.join("clip.png");
+        let exp = call_json(&mut srv, json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": { "name": "export_media", "arguments": {
+                "format": "png_sequence", "output_path": seq_out.display().to_string(),
+                "width": 64, "height": 64, "fps": 60, "overwrite": true
+            }}
+        }));
+        assert_eq!(exp["result"]["isError"], false, "export 150ms failed: {exp}");
+        let exp_json: Value = serde_json::from_str(exp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(exp_json["total_frames"].as_u64().unwrap(), 9);
+        let png_count = fs::read_dir(&seq_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("png"))
+            .count();
+        assert_eq!(png_count, 9, "expected exactly 9 PNG frames for 150ms @ 60fps");
+    }
+}

@@ -4,6 +4,7 @@ use dm_core::{
     Drawing, DrawingStroke, DrawingTool, Keyframe, SceneElement, SceneElementType, StrokePoint,
     Vec2, Vec3,
 };
+use dm_media::SceneMediaLoader;
 use dm_render::OffscreenRenderer;
 use dm_storage::EffectRegistry;
 use egui::{self, Color32, Pos2, Rect, Sense, Stroke, TextureId, Vec2 as EguiVec2};
@@ -18,6 +19,7 @@ use crate::theme::Palette;
 /// Owns the shared zero-copy GPU renderer (`egui-wgpu`) and registered preview `TextureId`.
 pub struct GpuViewportBridge {
     renderer: OffscreenRenderer,
+    media_loader: SceneMediaLoader,
     render_state: egui_wgpu::RenderState,
     tex_id: Option<TextureId>,
     tex_size: (u32, u32),
@@ -36,6 +38,7 @@ impl GpuViewportBridge {
         }
         Self {
             renderer,
+            media_loader: SceneMediaLoader::default(),
             render_state: render_state.clone(),
             tex_id: None,
             tex_size: (0, 0),
@@ -67,32 +70,12 @@ impl GpuViewportBridge {
         let h = target_h.clamp(64, 1080);
         let reallocated = self.tex_size != (w, h) || self.tex_id.is_none();
 
-        // Lazily register fonts referenced by active Text layers so GPU atlases render immediately.
-        for el in &ctrl.scene.elements {
-            if el.element_type != SceneElementType::Text {
-                continue;
-            }
-            if let Some(txt) = &el.text {
-                let fk = format!(
-                    "{}::{}",
-                    txt.font_family.to_lowercase(),
-                    txt.font_style.to_lowercase()
-                );
-                if !self.renderer.has_font(&fk) {
-                    if let Some(entry) = ctrl
-                        .font_manager
-                        .find_font(&txt.font_family, &txt.font_style)
-                    {
-                        if let Ok(bytes) = ctrl.font_manager.read_font_bytes(entry) {
-                            self.renderer.register_font_bytes(fk, bytes.clone());
-                            if !self.renderer.has_font("__default__") {
-                                self.renderer.register_font_bytes("__default__".to_string(), bytes);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        // Lazily register fonts (recursively across nested groups) and active media textures.
+        sync_scene_fonts_recursive(
+            &ctrl.scene,
+            &ctrl.font_manager,
+            &mut self.renderer,
+        );
         if !self.renderer.has_font("__default__") {
             if let Some(def) = ctrl.font_manager.find_font("Segoe UI", "Regular") {
                 if let Ok(bytes) = ctrl.font_manager.read_font_bytes(def) {
@@ -100,6 +83,16 @@ impl GpuViewportBridge {
                 }
             }
         }
+        let project_dir = ctrl
+            .active_bundle_path
+            .as_deref()
+            .and_then(std::path::Path::parent);
+        self.media_loader.sync_scene_media_textures(
+            &mut self.renderer,
+            &ctrl.scene,
+            ctrl.playhead_ms,
+            project_dir,
+        );
 
         if let Err(e) = self.renderer.render_scene(&ctrl.scene, ctrl.playhead_ms, w, h) {
             ctrl.status_message = format!("Render error: {e}");
@@ -1245,5 +1238,37 @@ fn apply_gizmo_drag(
         }
     } else {
         el.transform.location.value = cur;
+    }
+}
+
+fn sync_scene_fonts_recursive(
+    scene: &dm_core::Scene,
+    font_manager: &dm_storage::FontManager,
+    renderer: &mut OffscreenRenderer,
+) {
+    for el in &scene.elements {
+        if let Some(nested) = el.nested_scene.as_deref() {
+            sync_scene_fonts_recursive(nested, font_manager, renderer);
+        }
+        if el.element_type != SceneElementType::Text {
+            continue;
+        }
+        if let Some(txt) = &el.text {
+            let fk = format!(
+                "{}::{}",
+                txt.font_family.to_lowercase(),
+                txt.font_style.to_lowercase()
+            );
+            if !renderer.has_font(&fk) {
+                if let Some(entry) = font_manager.find_font(&txt.font_family, &txt.font_style) {
+                    if let Ok(bytes) = font_manager.read_font_bytes(entry) {
+                        renderer.register_font_bytes(fk, bytes.clone());
+                        if !renderer.has_font("__default__") {
+                            renderer.register_font_bytes("__default__".to_string(), bytes);
+                        }
+                    }
+                }
+            }
+        }
     }
 }

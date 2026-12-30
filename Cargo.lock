@@ -845,6 +845,7 @@ dependencies = [
  "dm-core",
  "dm-render",
  "dm-storage",
+ "image",
  "serde",
  "serde_json",
  "tempfile",

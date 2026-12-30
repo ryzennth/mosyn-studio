@@ -6,18 +6,22 @@ pub mod encoder;
 pub mod error;
 pub mod export;
 pub mod ffmpeg;
+pub mod media_loader;
 pub mod pexels;
 
 pub use audio_clock::AudioClock;
 pub use encoder::{FfmpegSidecarBackend, MediaEncoderBackend};
 pub use error::MediaError;
 pub use export::{
-    start_export, ExportContainer, ExportEffectAsset, ExportHandle, ExportProgress, ExportSettings,
+    build_audio_filter_complex, collect_scene_audio_clips, start_export, ExportAudioClip,
+    ExportContainer, ExportEffectAsset, ExportHandle, ExportProgress, ExportSettings,
 };
 pub use ffmpeg::{
     compute_waveform_peaks, decode_video_frame_rgba, extract_audio_pcm_f32, ffmpeg_available,
-    ffprobe_available, hidden_command, probe_media, AudioBuffer, MediaMetadata, VideoFrameCache,
+    ffprobe_available, find_ffmpeg_executable, hidden_command, preflight_ffmpeg, probe_media,
+    AudioBuffer, FfmpegPreflightReport, MediaMetadata, VideoFrameCache,
 };
+pub use media_loader::SceneMediaLoader;
 pub use pexels::{
     cached_item_path, download_to_cache_atomic, fetch_bytes, parse_photos_response,
     parse_videos_response, pexels_cache_dir_from_root, resolve_pexels_cache_dir, search_pexels,
