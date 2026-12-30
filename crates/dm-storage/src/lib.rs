@@ -9,6 +9,7 @@ pub mod effect_registry;
 pub mod error;
 pub mod font_manager;
 pub mod index;
+pub mod xml_template;
 
 pub use atomic::{atomic_write_bytes, sanitize_relative_path};
 pub use bundle::{
@@ -27,3 +28,7 @@ pub use font_manager::{
     FontManager, BUNDLED_FONTS_PREFIX,
 };
 pub use index::{ProjectIndex, ProjectSummary};
+pub use xml_template::{
+    export_scene_to_xml, import_scene_from_xml, load_xml_template, save_xml_template,
+    MAX_XML_BYTES, MAX_XML_DEPTH, MAX_XML_ELEMENTS, XML_TEMPLATE_VERSION,
+};

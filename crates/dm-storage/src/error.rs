@@ -44,4 +44,13 @@ pub enum StorageError {
 
     #[error("project not found in index: {0}")]
     ProjectNotFound(String),
+
+    #[error("XML template parse error: {0}")]
+    XmlParse(String),
+
+    #[error("XML template limit exceeded: {0}")]
+    XmlLimitExceeded(String),
+
+    #[error("invalid XML value for '{field}': '{value}'")]
+    XmlInvalidValue { field: String, value: String },
 }

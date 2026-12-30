@@ -2,6 +2,15 @@
 
 All notable changes to **Mosyn Studio** are documented in this file.
 
+## [1.1.0] - 2026-12-30
+
+### Added
+- **MCP Server (`crates/dm-mcp` → `MosynMCP.exe`):** JSON-RPC 2.0 server over `stdio` wrapping `dm-core`, `dm-storage`, `dm-render`, and `dm-media` with 26 structured tools (project management, XML templates, layers/grouping, transforms/keyframes, text/fill/blend, fonts, 80 data-driven effects, headless PNG preview rendering via `OffscreenRenderer`, and FFmpeg media export). Includes `--root <dir>` / `MOSYN_MCP_ROOT` path confinement, traversal/symlink protection, overwrite guards, and `stderr`-only logging.
+- **Open XML Template Import/Export (`dm-storage` + `dm-app`):** Added `<mosyn-template version="1">` powered by pure-Rust `quick-xml` (`0.43.0`) with full lossless round-trip for scenes, Z-ordered layers, groups (`Normal`, `Mask`, `Exclude`), transforms, keyframes (all 9 easing curves including recursive `Reversed`), gradients, edge decorations, 29 blend modes, typography, and effect stacks.
+- **XML Parser Security:** Enforced `16 MiB` payload/file size cap, max nesting depth (`64`), max element count (`50,000`), XXE/DOCTYPE/custom-entity rejection, finite numeric validation (rejects `NaN`/`Inf`), and zero `unwrap()` calls in library code.
+- **Desktop UI Integration (`dm-app`):** Added **Import XML Template** (Dashboard & Editor toolbar) and **Export XML Template** (Editor toolbar & Export dialog) via `rfd`, assigning a fresh project UUID on import to avoid overwriting existing projects.
+- **Documentation & Tests:** Added `docs/XML_TEMPLATE.md` and `docs/MCP_SETUP.md` (setup guides for Antigravity, Claude Desktop, and Cursor), plus XML round-trip/security unit tests and MCP end-to-end integration tests.
+
 ## [1.0.0] - 2026-12-29
 
 ### Added

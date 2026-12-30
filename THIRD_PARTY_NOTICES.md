@@ -20,6 +20,7 @@ Mosyn Studio uses the following open-source libraries, icon sets, fonts, and ext
 - `ab_glyph` (Apache-2.0)
 - `cpal` (Apache-2.0)
 - `serde`, `serde_json`, `toml` (MIT / Apache-2.0)
+- `quick-xml` (MIT)
 - `zip` (MIT)
 - `directories` (MIT / Apache-2.0)
 - `rfd` (MIT)

@@ -1,0 +1,386 @@
+//! Tool schema definitions (`tools/list`) for the `MosynMCP` server.
+
+use serde_json::{json, Value};
+
+/// Returns the JSON array of all 26 MCP tool definitions exposed by `MosynMCP`.
+pub fn tool_definitions() -> Value {
+    Value::Array(vec![
+        // --- Project ---
+        json!({
+            "name": "create_project",
+            "description": "Create a new Mosyn Studio composition in memory and optionally save it as a .dmproj bundle.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "description": "Project title." },
+                    "width": { "type": "integer", "minimum": 64, "maximum": 7680, "default": 1920 },
+                    "height": { "type": "integer", "minimum": 64, "maximum": 4320, "default": 1080 },
+                    "fps": { "type": "number", "minimum": 1, "maximum": 240, "default": 30 },
+                    "duration_ms": { "type": "integer", "minimum": 100, "maximum": 86400000, "default": 10000 },
+                    "background": { "type": "string", "description": "Background color (#RRGGBB, #RRGGBBAA, or rgba(r,g,b,a)).", "default": "#000000FF" },
+                    "auto_duration": { "type": "boolean", "default": true },
+                    "save_path": { "type": "string", "description": "Optional .dmproj output path." },
+                    "overwrite": { "type": "boolean", "default": false }
+                },
+                "required": ["title"]
+            }
+        }),
+        json!({
+            "name": "open_project",
+            "description": "Open an existing .dmproj project bundle into the active MCP session.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Path to .dmproj bundle." }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "save_project",
+            "description": "Save the active composition as a .dmproj bundle (bundles used fonts automatically).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Optional target .dmproj path (defaults to currently open project path)." },
+                    "overwrite": { "type": "boolean", "default": false }
+                }
+            }
+        }),
+        json!({
+            "name": "get_scene_info",
+            "description": "Return metadata for the active scene (dimensions, FPS, duration, background, bookmarks, layer count).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        }),
+        json!({
+            "name": "list_layers",
+            "description": "List all layers in strict Z-order (index 0 = frontmost/top row).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "include_nested": { "type": "boolean", "default": true }
+                }
+            }
+        }),
+        // --- Template XML ---
+        json!({
+            "name": "import_xml_template",
+            "description": "Load a safe Open XML template (<mosyn-template version='1'>) as the active project.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Path to .xml template file." },
+                    "xml": { "type": "string", "description": "Inline XML template string (alternative to path)." }
+                }
+            }
+        }),
+        json!({
+            "name": "export_xml_template",
+            "description": "Export the active scene to an Open XML template (.xml file or returned string).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Optional output .xml path. Omit to return XML inline." },
+                    "overwrite": { "type": "boolean", "default": false }
+                }
+            }
+        }),
+        // --- Layers & Grouping ---
+        json!({
+            "name": "add_layer",
+            "description": "Add a layer (shape, text, media, audio, null, camera) at the top (frontmost) or specified Z-order index.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "layer_type": { "type": "string", "enum": ["shape", "text", "media", "audio", "null", "camera"] },
+                    "label": { "type": "string" },
+                    "shape_kind": { "type": "string", "description": "LiveShapeKind for shape layers (e.g. rect, round_rect, circle, ellipse, star, arrow, ...)." },
+                    "text": { "type": "string", "description": "Initial text content for text layers." },
+                    "media_path": { "type": "string", "description": "Source media/audio file path for media or audio layers." },
+                    "start_ms": { "type": "integer", "default": 0 },
+                    "end_ms": { "type": "integer" },
+                    "index": { "type": "integer", "minimum": 0, "description": "Insert index (0 = frontmost). Defaults to 0." }
+                },
+                "required": ["layer_type"]
+            }
+        }),
+        json!({
+            "name": "update_layer",
+            "description": "Update basic properties of a layer (label, hidden, timing, tag, parent).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "layer_id": { "type": "integer" },
+                    "label": { "type": "string" },
+                    "hidden": { "type": "boolean" },
+                    "start_ms": { "type": "integer" },
+                    "end_ms": { "type": "integer" },
+                    "in_ms": { "type": "integer" },
+                    "out_ms": { "type": "integer" },
+                    "loop_media": { "type": "boolean" },
+                    "tag": { "type": "string" },
+                    "parent_id": { "type": ["integer", "null"] }
+                },
+                "required": ["layer_id"]
+            }
+        }),
+        json!({
+            "name": "delete_layers",
+            "description": "Delete one or more layers by ID.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "layer_ids": { "type": "array", "items": { "type": "integer" }, "minItems": 1 }
+                },
+                "required": ["layer_ids"]
+            }
+        }),
+        json!({
+            "name": "duplicate_layers",
+            "description": "Duplicate one or more layers atomically right above their originals.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "layer_ids": { "type": "array", "items": { "type": "integer" }, "minItems": 1 }
+                },
+                "required": ["layer_ids"]
+            }
+        }),
+        json!({
+            "name": "reorder_layer",
+            "description": "Move a layer to a new Z-order index (0 = frontmost).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "layer_id": { "type": "integer" },
+                    "to_index": { "type": "integer", "minimum": 0 }
+                },
+                "required": ["layer_id", "to_index"]
+            }
+        }),
+        json!({
+            "name": "group_layers",
+            "description": "Group layers into an isolated container (normal, mask, or exclude).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "layer_ids": { "type": "array", "items": { "type": "integer" }, "minItems": 1 },
+                    "mode": { "type": "string", "enum": ["normal", "mask", "exclude"], "default": "normal" },
+                    "label": { "type": "string" }
+                },
+                "required": ["layer_ids"]
+            }
+        }),
+        json!({
+            "name": "ungroup_layer",
+            "description": "Ungroup a group container layer back into the root scene preserving Z-order.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "group_id": { "type": "integer" }
+                },
+                "required": ["group_id"]
+            }
+        }),
+        // --- Animation & Style ---
+        json!({
+            "name": "set_transform",
+            "description": "Set constant transform values on a layer (location, pivot, scale, orientation, size, rotation, opacity, skew).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "layer_id": { "type": "integer" },
+                    "location": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 3 },
+                    "pivot": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                    "scale": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                    "orientation": { "type": "number" },
+                    "size": { "type": "number" },
+                    "rotation": { "type": "number" },
+                    "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "skew": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }
+                },
+                "required": ["layer_id"]
+            }
+        }),
+        json!({
+            "name": "set_keyframe",
+            "description": "Insert or update a keyframe on a layer property (location, pivot, scale, orientation, size, rotation, opacity, skew, fill_color, text_size, text_color, text_line_height, text_tracking, typewriter_start, typewriter_end).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "layer_id": { "type": "integer" },
+                    "property": {
+                        "type": "string",
+                        "enum": [
+                            "location", "pivot", "scale", "orientation", "size",
+                            "rotation", "opacity", "skew", "fill_color",
+                            "text_size", "text_color", "text_line_height",
+                            "text_tracking", "typewriter_start", "typewriter_end"
+                        ]
+                    },
+                    "time_ms": { "type": "number", "description": "Local timestamp relative to layer start_ms." },
+                    "value": { "description": "Number, [x,y], [x,y,z], or color string (#RRGGBBAA / rgba(...))." },
+                    "easing": { "description": "Easing name (linear, ease_in, ease_out, ease_in_out) or object matching dm-core Easing." }
+                },
+                "required": ["layer_id", "property", "time_ms", "value"]
+            }
+        }),
+        json!({
+            "name": "remove_keyframe",
+            "description": "Remove a keyframe by index or nearest timestamp from a layer property.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "layer_id": { "type": "integer" },
+                    "property": { "type": "string" },
+                    "index": { "type": "integer", "minimum": 0 },
+                    "time_ms": { "type": "number" }
+                },
+                "required": ["layer_id", "property"]
+            }
+        }),
+        json!({
+            "name": "set_text",
+            "description": "Update text content and typography settings on a text layer.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "layer_id": { "type": "integer" },
+                    "content": { "type": "string" },
+                    "font_family": { "type": "string" },
+                    "font_style": { "type": "string" },
+                    "size": { "type": "number", "minimum": 1 },
+                    "color": { "type": "string" },
+                    "align": { "type": "string", "enum": ["left", "center", "right", "justify"] },
+                    "v_align": { "type": "string", "enum": ["top", "middle", "bottom"] },
+                    "box_mode": { "type": "string", "enum": ["auto_width", "paragraph_box"] },
+                    "box_width": { "type": "number" },
+                    "case_transform": { "type": "string", "enum": ["none", "uppercase", "lowercase", "title_case"] },
+                    "line_spacing": { "type": "number" },
+                    "letter_spacing": { "type": "number" },
+                    "word_spacing": { "type": "number" },
+                    "bg_highlight_enabled": { "type": "boolean" },
+                    "bg_highlight_color": { "type": "string" },
+                    "typewriter_enabled": { "type": "boolean" },
+                    "typewriter_unit": { "type": "string", "enum": ["character", "word"] }
+                },
+                "required": ["layer_id"]
+            }
+        }),
+        json!({
+            "name": "set_fill_or_blend",
+            "description": "Set fill type/color/gradient and blending mode (29 modes) or clipping mask on a layer.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "layer_id": { "type": "integer" },
+                    "fill_type": { "type": "string", "enum": ["none", "color", "media", "gradient", "intrinsic"] },
+                    "fill_color": { "type": "string" },
+                    "blending_mode": { "type": "string" },
+                    "clipping_mask": { "type": "boolean" }
+                },
+                "required": ["layer_id"]
+            }
+        }),
+        json!({
+            "name": "list_fonts",
+            "description": "List available built-in SIL OFL 1.1 and imported fonts.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "category": { "type": "string" }
+                }
+            }
+        }),
+        // --- Effects ---
+        json!({
+            "name": "list_effects",
+            "description": "List or search the 80 data-driven visual effects loaded from EffectRegistry.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "category": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "add_effect",
+            "description": "Attach an effect from EffectRegistry to a layer with default parameters (optionally overriding params).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "layer_id": { "type": "integer" },
+                    "effect_id": { "type": "string" },
+                    "enabled": { "type": "boolean", "default": true },
+                    "params": { "type": "object" }
+                },
+                "required": ["layer_id", "effect_id"]
+            }
+        }),
+        json!({
+            "name": "update_effect_param",
+            "description": "Update a parameter value or enabled state of an effect instance on a layer.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "layer_id": { "type": "integer" },
+                    "instance_id": { "type": "integer" },
+                    "enabled": { "type": "boolean" },
+                    "param": { "type": "string" },
+                    "value": {}
+                },
+                "required": ["layer_id", "instance_id"]
+            }
+        }),
+        json!({
+            "name": "remove_effect",
+            "description": "Remove an effect instance from a layer.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "layer_id": { "type": "integer" },
+                    "instance_id": { "type": "integer" }
+                },
+                "required": ["layer_id", "instance_id"]
+            }
+        }),
+        // --- Render & Export ---
+        json!({
+            "name": "render_preview_frame",
+            "description": "Render a single preview PNG frame at time_ms using headless OffscreenRenderer so an agent can inspect the visual output.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "time_ms": { "type": "number", "default": 0 },
+                    "output_path": { "type": "string", "description": "Destination .png file path." },
+                    "width": { "type": "integer", "minimum": 16, "maximum": 3840 },
+                    "height": { "type": "integer", "minimum": 16, "maximum": 2160 },
+                    "overwrite": { "type": "boolean", "default": false }
+                },
+                "required": ["output_path"]
+            }
+        }),
+        json!({
+            "name": "export_media",
+            "description": "Export the active composition via FFmpeg sidecar (mp4, webm, gif, png_sequence, m4a).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "format": { "type": "string", "enum": ["mp4", "webm", "gif", "png_sequence", "m4a"] },
+                    "output_path": { "type": "string" },
+                    "width": { "type": "integer", "minimum": 16, "maximum": 3840 },
+                    "height": { "type": "integer", "minimum": 16, "maximum": 2160 },
+                    "fps": { "type": "number", "minimum": 1, "maximum": 120 },
+                    "crf": { "type": "integer", "minimum": 12, "maximum": 50, "default": 23 },
+                    "bitrate_kbps": { "type": "integer", "minimum": 64, "maximum": 512, "default": 192 },
+                    "overwrite": { "type": "boolean", "default": false }
+                },
+                "required": ["format", "output_path"]
+            }
+        })
+    ])
+}

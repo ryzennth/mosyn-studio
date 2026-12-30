@@ -116,6 +116,21 @@ pub fn show_dashboard(
                     {
                         ctrl.new_project_form.open = true;
                     }
+                    if icons::icon_text_button(
+                        ui,
+                        code::UPLOAD,
+                        "Import XML Template",
+                        "Import a Mosyn Studio XML template (.xml)",
+                    )
+                    .clicked()
+                    {
+                        if let Some(p) = rfd::FileDialog::new()
+                            .add_filter("Mosyn XML Template", &["xml"])
+                            .pick_file()
+                        {
+                            ctrl.import_xml_template_path(&p);
+                        }
+                    }
                     if icons::icon_button(ui, code::INFO, 15.0, "About & Shortcuts").clicked() {
                         ctrl.about_open = true;
                     }

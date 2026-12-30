@@ -15,8 +15,9 @@ use dm_media::{
     ExportHandle, ExportProgress,
 };
 use dm_storage::{
-    collect_bundled_fonts, list_effect_presets, load_bundle, restore_bundled_fonts, save_bundle,
-    AppConfig, AppPaths, CacheManager, EffectRegistry, FontManager, ProjectIndex, ProjectSummary,
+    collect_bundled_fonts, list_effect_presets, load_bundle, load_xml_template,
+    restore_bundled_fonts, save_bundle, save_xml_template, AppConfig, AppPaths, CacheManager,
+    EffectRegistry, FontManager, ProjectIndex, ProjectSummary,
 };
 use uuid::Uuid;
 
@@ -666,6 +667,64 @@ impl EditorController {
             }
             Err(e) => {
                 self.status_message = format!("Save failed: {e}");
+            }
+        }
+    }
+
+    pub fn export_xml_template_path(&mut self, path: &Path) {
+        match save_xml_template(path, &self.scene) {
+            Ok(()) => {
+                self.status_message = format!("Exported XML template to '{}'", path.display());
+            }
+            Err(e) => {
+                self.status_message = format!("XML export failed: {e}");
+            }
+        }
+    }
+
+    pub fn import_xml_template_path(&mut self, path: &Path) {
+        match load_xml_template(path) {
+            Ok(mut scene) => {
+                // Always assign a fresh project UUID when importing a template so existing projects are never overwritten.
+                scene.id = Uuid::new_v4();
+                scene.modified_epoch_ms = Self::now_epoch_ms();
+                let bundle_path = self
+                    .paths
+                    .projects_dir
+                    .join(format!("{}.dmproj", scene.id.simple()));
+                let mut assets = BTreeMap::new();
+                collect_bundled_fonts(&scene, &self.font_manager, &mut assets);
+                if let Err(e) = save_bundle(&bundle_path, &scene, &assets) {
+                    self.status_message = format!("Imported XML, failed to save project: {e}");
+                    return;
+                }
+                let size = std::fs::metadata(&bundle_path).map(|m| m.len()).unwrap_or(0);
+                self.index
+                    .upsert(ProjectSummary::from_scene(&scene, bundle_path.clone(), size));
+                let _ = self.index.save(&self.paths.index_file);
+
+                self.group_nav_stack.clear();
+                self.selected_elements = scene.elements.first().map(|e| vec![e.id]).unwrap_or_default();
+                self.selection_anchor = self.primary_selection();
+                self.scene = scene;
+                self.active_assets = assets;
+                self.active_bundle_path = Some(bundle_path);
+                self.undo.clear();
+                self.selected_keyframe = None;
+                self.playhead_ms = 0.0;
+                self.timeline_scroll_ms = 0.0;
+                self.timeline_scroll_y = 0.0;
+                self.timeline_vscroll_drag = None;
+                self.timeline_reveal_selected = true;
+                self.timeline_last_selected = self.primary_selection();
+                self.is_playing = false;
+                self.viewport = ViewportState::default();
+                self.header_renaming = false;
+                self.screen = Screen::Editor;
+                self.status_message = format!("Imported XML template '{}'", self.scene.title);
+            }
+            Err(e) => {
+                self.status_message = format!("XML import rejected: {e}");
             }
         }
     }

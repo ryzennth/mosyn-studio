@@ -465,3 +465,204 @@ fn migrate_legacy_desktop_motion_roots_is_non_destructive_and_rewrites_index_pat
         UiTheme::Dark
     );
 }
+
+#[test]
+fn xml_template_full_roundtrip_multi_layer_keyframes_effects_and_groups() {
+    use dm_core::{
+        BlendingMode, Color, Easing, EdgeDecoration, EdgeDecorationDirection, EdgeDecorationType,
+        EffectParamValue, EffectRef, FillType, GradientFill, GradientStop, GradientType,
+        GroupMode, Keyable, Keyframe, LiveShapeKind, LiveShapeRef, SceneBookmark,
+        StyledTextAlign, TextCaseTransform, TypewriterUnit, Vec2, Vec3,
+    };
+
+    let mut scene = Scene::new("Template Showcase", 1920, 1080, 6000, 6000);
+    scene.auto_duration = false;
+    scene.background = Color::rgba(0.08, 0.09, 0.12, 1.0);
+    scene.modified_epoch_ms = 1_750_000_000_000;
+    scene.bookmarks.insert(
+        1500,
+        SceneBookmark {
+            time_ms: 1500,
+            label: "Drop".to_string(),
+        },
+    );
+
+    // Layer 1 (top / frontmost): Text layer with typewriter, bg pill, XML-special chars, and effect
+    let mut text_el = SceneElement::new(1, "Hero <Title> & Co", SceneElementType::Text);
+    text_el.blending_mode = BlendingMode::Screen;
+    text_el.transform.location.set_keyframe(
+        Keyframe::new(Vec3::new(100.0, -50.0, 0.0), 0.0).with_easing(Easing::CubicBezier {
+            x1: 0.25,
+            y1: 0.1,
+            x2: 0.25,
+            y2: 1.0,
+        }),
+        0.5,
+    ).unwrap();
+    text_el.transform.rotation.set_keyframe(
+        Keyframe::new(45.0, 1000.0).with_easing(Easing::Reversed {
+            inner: Box::new(Easing::Bounce {
+                bounces: 3,
+                damping: 0.65,
+            }),
+        }),
+        0.5,
+    ).unwrap();
+    if let Some(txt) = text_el.text.as_mut() {
+        txt.content = "Line 1 & <2>\n\"Quoted\"!".to_string();
+        txt.font_family = "Inter".to_string();
+        txt.font_style = "Bold".to_string();
+        txt.align = StyledTextAlign::Center;
+        txt.case_transform = TextCaseTransform::TitleCase;
+        txt.bg_highlight_enabled = true;
+        txt.typewriter_enabled = true;
+        txt.typewriter_unit = TypewriterUnit::Word;
+        txt.size.set_keyframe(Keyframe::new(96.0, 500.0), 0.5).unwrap();
+    }
+    let mut fx_params = BTreeMap::new();
+    let mut exp = Keyable::constant(0.5);
+    exp.set_keyframe(Keyframe::new(1.25, 400.0).with_easing(Easing::Elastic {
+        amplitude: 1.2,
+        period: 0.3,
+    }), 0.5).unwrap();
+    fx_params.insert("exposure".to_string(), EffectParamValue::Float(exp));
+    fx_params.insert("enabled_flag".to_string(), EffectParamValue::Bool(true));
+    fx_params.insert("mode".to_string(), EffectParamValue::Int(2));
+    fx_params.insert("tint".to_string(), EffectParamValue::Color(Keyable::constant(Color::rgba(0.2, 0.4, 0.8, 1.0))));
+    text_el.effects.push(EffectRef {
+        instance_id: 1,
+        effect_id: "color_exposure".to_string(),
+        enabled: true,
+        params: fx_params,
+    });
+
+    // Layer 2: Shape with LiveShape, GradientFill, EdgeDecoration stroke
+    let mut shape_el = SceneElement::new(2, "Star Badge", SceneElementType::Shape);
+    shape_el.fill_type = FillType::Gradient;
+    shape_el.blending_mode = BlendingMode::Overlay;
+    shape_el.fill_gradient = Some(GradientFill {
+        gradient_type: GradientType::Radial,
+        start: Keyable::constant(Vec2::new(0.0, 0.0)),
+        end: Keyable::constant(Vec2::new(0.5, 0.5)),
+        stops: vec![
+            GradientStop { offset: 0.0, color: Color::WHITE },
+            GradientStop { offset: 1.0, color: Color::rgba(0.9, 0.2, 0.5, 1.0) },
+        ],
+    });
+    let mut ls_params = BTreeMap::new();
+    ls_params.insert("points".to_string(), Keyable::constant(6.0));
+    shape_el.live_shape = Some(LiveShapeRef {
+        kind: LiveShapeKind::Star,
+        params: ls_params,
+    });
+    shape_el.stroke = Some(Keyable::constant(EdgeDecoration {
+        decoration_type: EdgeDecorationType::Stroke,
+        direction: EdgeDecorationDirection::Outer,
+        enabled: true,
+        color: Color::BLACK,
+        alpha: 0.9,
+        size: 6.0,
+        hardness: 0.8,
+        offset: Vec2::ZERO,
+        ..EdgeDecoration::default()
+    }));
+
+    // Layer 3: Mask Group containing 2 nested children
+    let mut group_el = SceneElement::new(3, "Masked Card", SceneElementType::Scene);
+    group_el.group_mode = GroupMode::Mask;
+    let mut nested = Scene::new("Masked Card", 1920, 1080, 6000, 6000);
+    nested.elements.push(SceneElement::new(10, "Mask Shape", SceneElementType::Shape));
+    nested.elements.push(SceneElement::new(11, "Content Shape", SceneElementType::Shape));
+    group_el.nested_scene = Some(Box::new(nested));
+
+    scene.elements = vec![text_el, shape_el, group_el];
+
+    let xml = export_scene_to_xml(&scene).expect("export xml");
+    assert!(xml.contains("<mosyn-template version=\"1\">"));
+    let parsed = import_scene_from_xml(&xml).expect("import xml");
+    assert_eq!(parsed, scene);
+
+    // Verify file save/load round-trip via atomic write.
+    let dir = TempDir::new().expect("tempdir");
+    let xml_path = dir.path().join("template.xml");
+    save_xml_template(&xml_path, &scene).expect("save xml template");
+    let loaded = load_xml_template(&xml_path).expect("load xml template");
+    assert_eq!(loaded, scene);
+}
+
+#[test]
+fn xml_template_rejects_malformed_xxe_nan_and_excessive_nesting() {
+    // 1. Malformed / unclosed XML
+    assert!(matches!(
+        import_scene_from_xml("<mosyn-template version=\"1\"><scene>"),
+        Err(StorageError::XmlParse(_))
+    ));
+
+    // 2. Wrong root element
+    assert!(matches!(
+        import_scene_from_xml("<evil version=\"1\"/>"),
+        Err(StorageError::XmlParse(_))
+    ));
+
+    // 3. Unsupported future version
+    assert!(matches!(
+        import_scene_from_xml("<mosyn-template version=\"99\"><scene/></mosyn-template>"),
+        Err(StorageError::UnsupportedSchemaVersion { found: 99, .. })
+    ));
+
+    // 4. XXE / DOCTYPE forbidden
+    let xxe = r#"<?xml version="1.0"?>
+<!DOCTYPE foo [ <!ENTITY xxe SYSTEM "file:///etc/passwd"> ]>
+<mosyn-template version="1"><scene title="&xxe;"/></mosyn-template>"#;
+    assert!(matches!(
+        import_scene_from_xml(xxe),
+        Err(StorageError::XmlParse(_))
+    ));
+
+    // 5. NaN / Inf numeric rejection
+    let nan_xml = r#"<mosyn-template version="1">
+      <scene width="1920" height="1080" fps_num="3000" duration_ms="5000">
+        <layers>
+          <layer id="1" type="shape">
+            <transform>
+              <rotation value="NaN"/>
+            </transform>
+          </layer>
+        </layers>
+      </scene>
+    </mosyn-template>"#;
+    assert!(matches!(
+        import_scene_from_xml(nan_xml),
+        Err(StorageError::XmlInvalidValue { .. })
+    ));
+
+    let inf_xml = nan_xml.replace("NaN", "inf");
+    assert!(matches!(
+        import_scene_from_xml(&inf_xml),
+        Err(StorageError::XmlInvalidValue { .. })
+    ));
+
+    // 6. Excessive nesting depth (XML bomb guard)
+    let mut deep = String::from("<mosyn-template version=\"1\">");
+    for _ in 0..80 {
+        deep.push_str("<x>");
+    }
+    for _ in 0..80 {
+        deep.push_str("</x>");
+    }
+    deep.push_str("</mosyn-template>");
+    assert!(matches!(
+        import_scene_from_xml(&deep),
+        Err(StorageError::XmlLimitExceeded(_))
+    ));
+
+    // 7. Oversized file rejected before parsing
+    let dir = TempDir::new().expect("tempdir");
+    let big_path = dir.path().join("huge.xml");
+    let f = File::create(&big_path).expect("create huge");
+    f.set_len((MAX_XML_BYTES + 1024) as u64).expect("set_len");
+    assert!(matches!(
+        load_xml_template(&big_path),
+        Err(StorageError::XmlLimitExceeded(_))
+    ));
+}

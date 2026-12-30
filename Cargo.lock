@@ -754,7 +754,7 @@ dependencies = [
 
 [[package]]
 name = "dm-app"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dm-core",
  "dm-media",
@@ -773,7 +773,7 @@ dependencies = [
 
 [[package]]
 name = "dm-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -782,8 +782,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "dm-mcp"
+version = "1.1.0"
+dependencies = [
+ "dm-core",
+ "dm-media",
+ "dm-render",
+ "dm-storage",
+ "png",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.27",
+ "uuid",
+]
+
+[[package]]
 name = "dm-media"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "cpal",
  "dm-core",
@@ -797,7 +813,7 @@ dependencies = [
 
 [[package]]
 name = "dm-render"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "ab_glyph",
  "bytemuck",
@@ -811,17 +827,18 @@ dependencies = [
 
 [[package]]
 name = "dm-script"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "thiserror 2.0.27",
 ]
 
 [[package]]
 name = "dm-storage"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "directories",
  "dm-core",
+ "quick-xml 0.43.0",
  "serde",
  "serde_json",
  "tempfile",
@@ -2483,6 +2500,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "quick-xml"
+version = "0.43.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2163a4eb88ec81db00536d33b0a98bc395555c95c6df9da1e5e12b9733b40d7"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3335,7 +3361,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "338e30461b3a2b67d70eb30a6d89f8e0c93a833e07d2ae89085cd070c4a00ac0"
 dependencies = [
  "proc-macro2",
- "quick-xml",
+ "quick-xml 0.41.0",
  "quote",
 ]
 

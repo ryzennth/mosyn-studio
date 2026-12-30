@@ -7,10 +7,11 @@ members = [
     "crates/dm-media",
     "crates/dm-script",
     "crates/dm-app",
+    "crates/dm-mcp",
 ]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 
@@ -33,6 +34,7 @@ winresource = "=0.1.34"
 # Storage (dm-storage) — minimal pure-Rust features
 directories = "=6.0.0"
 toml = "=1.2.3"
+quick-xml = "=0.43.0"
 zip = { version = "=9.10.1", default-features = false, features = ["deflate"] }
 tempfile = "=3.27.0"
 

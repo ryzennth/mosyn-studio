@@ -222,6 +222,16 @@ pub fn show_export_dialog(ctrl: &mut EditorController, ctx: &egui::Context) {
                             }
                         }
                     }
+                    if ui.button("Export XML Template").clicked() {
+                        let slug = ctrl.scene.title.replace(' ', "_").to_lowercase();
+                        if let Some(p) = rfd::FileDialog::new()
+                            .set_file_name(format!("{slug}.xml"))
+                            .add_filter("Mosyn XML Template", &["xml"])
+                            .save_file()
+                        {
+                            ctrl.export_xml_template_path(&p);
+                        }
+                    }
                     if ui.button("Close").clicked() {
                         close_now = true;
                     }

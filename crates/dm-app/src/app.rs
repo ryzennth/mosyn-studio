@@ -313,6 +313,33 @@ impl MotionApp {
                     if icons::icon_button(ui, code::SAVE, 14.0, "Save Project (Ctrl+S)").clicked() {
                         self.ctrl.save_current_project();
                     }
+                    if icons::icon_button(ui, code::UPLOAD, 14.0, "Import XML Template (.xml)")
+                        .clicked()
+                    {
+                        if let Some(p) = rfd::FileDialog::new()
+                            .add_filter("Mosyn XML Template", &["xml"])
+                            .pick_file()
+                        {
+                            self.ctrl.import_xml_template_path(&p);
+                        }
+                    }
+                    if icons::icon_button(
+                        ui,
+                        code::FOLDER_INPUT,
+                        14.0,
+                        "Export XML Template (.xml)",
+                    )
+                    .clicked()
+                    {
+                        let slug = self.ctrl.scene.title.replace(' ', "_").to_lowercase();
+                        if let Some(p) = rfd::FileDialog::new()
+                            .set_file_name(format!("{slug}.xml"))
+                            .add_filter("Mosyn XML Template", &["xml"])
+                            .save_file()
+                        {
+                            self.ctrl.export_xml_template_path(&p);
+                        }
+                    }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
