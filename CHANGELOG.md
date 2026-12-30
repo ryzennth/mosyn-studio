@@ -2,6 +2,12 @@
 
 All notable changes to **Mosyn Studio** are documented in this file.
 
+## [1.3.1] - 2026-12-30
+
+### Fixed
+- **Dashboard Card Row Overflow:** Fixed bottom card action row width math and frame stroke/scrollbar reserve so project cards wrap cleanly into balanced rows with zero right-edge clipping across window sizes.
+- **Recent Projects Display Titles:** Resolved `.dmproj` entries in the Dashboard **Recent Projects** strip to their real project title from the project index instead of raw UUID filenames (with full path kept in tooltip).
+
 ## [1.3.0] - 2026-12-30
 
 ### Added
