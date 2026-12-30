@@ -792,7 +792,7 @@ dependencies = [
 
 [[package]]
 name = "dm-app"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "dm-core",
  "dm-media",
@@ -812,7 +812,7 @@ dependencies = [
 
 [[package]]
 name = "dm-core"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -822,7 +822,7 @@ dependencies = [
 
 [[package]]
 name = "dm-mcp"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "dm-core",
  "dm-media",
@@ -838,7 +838,7 @@ dependencies = [
 
 [[package]]
 name = "dm-media"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "cpal",
  "directories",
@@ -855,7 +855,7 @@ dependencies = [
 
 [[package]]
 name = "dm-render"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "ab_glyph",
  "bytemuck",
@@ -869,14 +869,14 @@ dependencies = [
 
 [[package]]
 name = "dm-script"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "thiserror 2.0.27",
 ]
 
 [[package]]
 name = "dm-storage"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "directories",
  "dm-core",

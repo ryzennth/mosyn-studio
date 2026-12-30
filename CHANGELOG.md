@@ -2,6 +2,26 @@
 
 All notable changes to **Mosyn Studio** are documented in this file.
 
+## [1.2.0] - 2026-12-30
+
+### Added
+- **Live Sync & Auto-Save (`dm-app` + `dm-mcp`):** Real-time external `.dmproj` hot-reload in `Mosyn.exe` (preserving playhead, zoom, and scroll) paired with atomic `MOSYN_AUTO_SAVE` in `MosynMCP.exe`.
+- **Export Current Frame (PNG):** One-click frame export at the playhead (`Ctrl+Shift+E`) with optional transparent alpha and accurate linear premultiplied to straight sRGB RGBA8 conversion.
+- **Pexels Stock Media Browser (BYOK):** Offline-first Pexels API photo/video search and download cache under `%LOCALAPPDATA%\Mosyn\media_cache\pexels\` with HD-preferred video selection and direct timeline import.
+- **Desktop UX & Tablet Readiness:** Preview resolution scale (`Full` / `Half` / `Quarter`), contextual action bar, collapsible Inspector & Timeline panels, `Touch-Friendly Targets` mode, periodic auto-save recovery (`%LOCALAPPDATA%\Mosyn\autosave\`), portable **Collect Assets** / **Relink Missing Media**, and platform trait abstractions (`FileDialogProvider`, `MediaEncoderBackend`).
+- **MCP Stage 1 Upgrade (`34` tools):** Added `keyframe_effect_param`, `batch_keyframes` (atomic validation + `project_ms`/`local_ms` + single Undo), `get_keyframes`, `measure_text` (`line_box` vs `glyph_bounds` & `visual_center_offset`), `undo`, `redo`, `collect_project_assets`, and `set_camera` (`camera_type`, `fov`, DoF, fog). Enriched `list_effects` with `name`, `min`, `max`, `default`, `unit`, and `animatable` metadata.
+- **Windowless Release GUI:** Added `windows_subsystem = "windows"` on release `Mosyn.exe` while keeping `MosynMCP.exe` as a console `stdio` binary.
+
+### Fixed
+- **Imported PNG & MP4 Media Rendering:** Bound decoded still images (preserving alpha) and timestamped MP4 video frames to real `wgpu` textures (`GpuMediaTexture` + `SceneMediaLoader`) instead of solid white fallback boxes.
+- **Late-Start Audio Export Truncation:** Replaced `-shortest` with explicit `-t` and FFmpeg `-filter_complex` (`atrim`, `adelay`, `apad`, `amix`) so 20s compositions with audio starting at 12s export full duration with leading silence.
+- **Recursive Font Bundling & Sync:** Font bundling, preview sync, and export collection now traverse nested groups (`Group`, `Mask Group`, `Exclude Group`).
+- **`set_text(color)` Immediate Sync:** Syncs text color with solid `fill_color` immediately (preserving `Gradient`/`Media` fills).
+- **Exact Short `png_sequence` Duration:** Stopped forcing a 1000ms minimum duration when `auto_duration = false` so 150ms @ 60fps exports exactly 9 frames.
+- **Recursive Grouped Parenting (`parent_id`):** `Scene::set_parent`, `resolve_world_matrix`, and MCP `update_layer` now support intra-group parenting with recursive cycle detection.
+- **FFmpeg Preflight Checks:** Verified FFmpeg path, `rawvideo` demuxer, and target encoder before starting exports with actionable error messages.
+- **Timeline Keyframe Interaction Gates:** Required layer focus and matching active property/effect context before selecting or dragging keyframe diamonds.
+
 ## [1.1.0] - 2026-12-30
 
 ### Added
