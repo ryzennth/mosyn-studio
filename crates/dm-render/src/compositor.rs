@@ -2396,6 +2396,80 @@ fn encode_group_into_layer(
         }
     };
 
+    let width = targets.width();
+    let height = targets.height();
+    // Helper to apply a child's effect stack inside `group_mask` <-> `blur_scratch`.
+    // Returns `true` if the final output view is `targets.blur_scratch.view`, `false` if `targets.group_mask.view`.
+    let apply_child_effects = |enc: &mut wgpu::CommandEncoder,
+                               child: &SceneElement,
+                               backdrop_view: &wgpu::TextureView|
+     -> bool {
+        let child_lt = child.local_time_ms(sub_time_ms);
+        let mut in_scratch = false;
+        for fx in &child.effects {
+            if !fx.enabled || is_scene_time_utility_effect(&fx.effect_id) {
+                continue;
+            }
+            let schema_opt = gpu.effect_schemas.get(&fx.effect_id);
+            let fx_u = pack_effect_uniforms(schema_opt, fx, child_lt, width, height);
+            let (in_view, out_view) = if in_scratch {
+                (&targets.blur_scratch.view, &targets.group_mask.view)
+            } else {
+                (&targets.group_mask.view, &targets.blur_scratch.view)
+            };
+            if fx.effect_id == "blur_gaussian" {
+                let radius = fx_u.p0[0].max(0.0);
+                if radius > 3.0 {
+                    gpu.encode_kawase_blur(
+                        enc,
+                        in_view,
+                        out_view,
+                        &targets.kawase_levels,
+                        radius,
+                        0.0,
+                        [0.0; 4],
+                        [0.0, 0.0],
+                    );
+                } else {
+                    gpu.encode_edge_blur(
+                        enc,
+                        in_view,
+                        &targets.inactive().view,
+                        out_view,
+                        width,
+                        height,
+                        radius,
+                        0.0,
+                        [0.0; 4],
+                        [0.0, 0.0],
+                    );
+                }
+                in_scratch = !in_scratch;
+                continue;
+            }
+            if !gpu.effect_pipelines.contains_key(&fx.effect_id) {
+                continue;
+            }
+            let reads_backdrop = schema_opt
+                .and_then(|s| s.passes.first())
+                .is_some_and(|p| p.reads_backdrop);
+            gpu.encode_effect_pass(
+                enc,
+                &fx.effect_id,
+                in_view,
+                out_view,
+                if reads_backdrop {
+                    Some(backdrop_view)
+                } else {
+                    None
+                },
+                &fx_u,
+            );
+            in_scratch = !in_scratch;
+        }
+        in_scratch
+    };
+
     // For Mask/Exclude with >= 2 children: topmost element (`elements[0]`) is the matte mask,
     // remaining elements (`elements[1..]`) are rendered back-to-front as the content.
     let is_masked = matches!(mode, GroupMode::Mask | GroupMode::Exclude) && sub_scene.elements.len() >= 2;
@@ -2423,10 +2497,16 @@ fn encode_group_into_layer(
         } else {
             (&targets.group_b.view, &targets.group_a.view)
         };
+        let child_in_scratch = apply_child_effects(encoder, child, dst_v);
+        let src_v = if child_in_scratch {
+            &targets.blur_scratch.view
+        } else {
+            &targets.group_mask.view
+        };
         gpu.encode_blend_pass(
             encoder,
             dst_v,
-            &targets.group_mask.view,
+            src_v,
             out_v,
             child.blending_mode,
             1.0,
@@ -2473,6 +2553,12 @@ fn encode_group_into_layer(
             );
             return Ok(true);
         }
+        let mask_in_scratch = apply_child_effects(encoder, mask_child, content_view);
+        let mask_src_v = if mask_in_scratch {
+            &targets.blur_scratch.view
+        } else {
+            &targets.group_mask.view
+        };
         let blend_mode = if mode == GroupMode::Mask {
             BlendingMode::Mask
         } else {
@@ -2481,7 +2567,7 @@ fn encode_group_into_layer(
         gpu.encode_blend_pass(
             encoder,
             content_view,
-            &targets.group_mask.view,
+            mask_src_v,
             &targets.layer.view,
             blend_mode,
             group_opacity,

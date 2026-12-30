@@ -864,3 +864,92 @@ fn gpu_transparent_background_frame_readback_is_straight_alpha() {
         "expected straight white semi-transparent pixel ~(255,255,255,128), got {px:?}"
     );
 }
+
+#[test]
+fn gpu_child_effects_inside_group_apply_correctly() {
+    let mut renderer = OffscreenRenderer::new_headless().expect("headless wgpu");
+    let eff_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("assets")
+        .join("effects");
+    let blur_src = std::fs::read_to_string(eff_dir.join("blur_gaussian.wgsl")).expect("blur wgsl");
+    let blur_schema = dm_core::EffectSchema {
+        id: "blur_gaussian".to_string(),
+        name: "Gaussian Blur".to_string(),
+        description: "Blur".to_string(),
+        category: dm_core::EffectCategory::Blur,
+        tags: vec![],
+        effect_type: dm_core::EffectType::Shader,
+        params: vec![dm_core::EffectParamDef {
+            id: "radius".to_string(),
+            label: "Radius".to_string(),
+            data_type: dm_core::DataType::Float,
+            control: dm_core::ParamControl::Slider {
+                slider_type: dm_core::SliderType::Float,
+                min: 0.0,
+                max: 150.0,
+                step: 0.5,
+            },
+            default_value: dm_core::EffectParamValue::Float(dm_core::Keyable::constant(8.0)),
+        }],
+        passes: vec![],
+    };
+    renderer.register_effect_lazy(blur_schema, blur_src);
+
+    let build_scene = |with_blur: bool| {
+        let mut root = Scene::new("Grouped Child Effect", 128, 128, 3000, 1000);
+        root.background = dm_core::Color::BLACK;
+
+        let mut nested = Scene::new("Nested", 128, 128, 3000, 1000);
+        nested.background = dm_core::Color::TRANSPARENT;
+
+        let mut child = SceneElement::new(2, "Inner Square", SceneElementType::Shape);
+        child.fill_color = dm_core::Keyable::constant(dm_core::Color::WHITE);
+        child.transform.scale = dm_core::Keyable::constant(Vec2::new(0.15, 0.15));
+        if with_blur {
+            let mut params = std::collections::BTreeMap::new();
+            params.insert(
+                "radius".to_string(),
+                dm_core::EffectParamValue::Float(dm_core::Keyable::constant(22.0)),
+            );
+            child.effects.push(dm_core::EffectRef {
+                instance_id: 1,
+                effect_id: "blur_gaussian".to_string(),
+                enabled: true,
+                params,
+            });
+        }
+        nested.elements.push(child);
+
+        let mut group = SceneElement::new(1, "Group", SceneElementType::Scene);
+        group.group_mode = dm_core::GroupMode::Normal;
+        group.nested_scene = Some(Box::new(nested));
+        root.elements.push(group);
+        root
+    };
+
+    let _ = renderer
+        .render_scene(&build_scene(false), 0.0, 128, 128)
+        .expect("render unblurred group");
+    let sharp = renderer.readback_present_rgba8().expect("readback sharp");
+
+    let _ = renderer
+        .render_scene(&build_scene(true), 0.0, 128, 128)
+        .expect("render blurred group");
+    let blurred = renderer.readback_present_rgba8().expect("readback blurred");
+
+    // Sample just outside the sharp white square edge (x=88, y=64).
+    let off = (64 * 128 + 88) * 4;
+    assert!(
+        sharp[off] < 10,
+        "expected dark pixel outside unblurred child square, got {:?}",
+        &sharp[off..off + 4]
+    );
+    assert!(
+        blurred[off] > sharp[off] + 10,
+        "expected child blur effect inside group to brighten neighbor pixel: sharp={:?} blurred={:?}",
+        &sharp[off..off + 4],
+        &blurred[off..off + 4]
+    );
+}

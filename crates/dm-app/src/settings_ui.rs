@@ -312,6 +312,7 @@ pub fn show_about_dialog(
             ui.monospace("Ctrl+Z / Y   Undo / Redo");
             ui.monospace("Ctrl+O       Open .dmproj project");
             ui.monospace("Ctrl+S       Save .dmproj bundle");
+            ui.monospace("Ctrl+C / V   Copy / Paste selected keyframe");
             ui.monospace("Ctrl+D       Duplicate layer");
             ui.monospace("Delete       Delete selected KF / layer");
             ui.separator();

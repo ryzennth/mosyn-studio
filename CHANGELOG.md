@@ -2,6 +2,18 @@
 
 All notable changes to **Mosyn Studio** are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Shared Default Projects Folder & Direct `.dmproj` Open:** Single `<Documents>\Mosyn Studio\Projects\` folder (customizable in Settings) shared by `Mosyn.exe` and `MosynMCP.exe`, Dashboard auto-scan with **Refresh** / **Open Project…** / **Open Projects Folder**, **Recent Projects** strip (max 10, safe for missing files), **`Ctrl+O`** shortcut, drag-and-drop `.dmproj`, and CLI argument support.
+- **Plugin Standard (API v1) & Offline-First Plugin Store (`dm-plugins`):** Standardized `mosyn-plugin.toml` manifest (`effect`, `sidecar_tool`, `template_pack`, `script_pack`, `font_pack`), pure-Rust FIPS 180-4 SHA-256 verifier, zip-slip & size-guarded installer, `PluginRegistry`, `StoreCatalog` client, JSON-RPC 2.0 `sidecar_tool` host runner, starter plugin scaffolding, `docs/PLUGIN_STANDARD.md`, `plugins/registry.json`, and example `warm_vintage_effect` plugin.
+- **Editor Navigation & Fullscreen Preview:** `ArrowUp` / `ArrowDown` jump to selected layer end / start, smooth playback timeline auto-follow with lookahead, true **Fullscreen Preview (`F11` / `Esc`)** with floating transport bar up to `1920x1080`, and **keyframe copy/paste (`Ctrl+C` / `Ctrl+V`)**.
+- **Documentation Refresh:** Updated `README.md` and `CONTRIBUTING.md` with full 8-crate architecture overview, links to `docs/PLUGIN_STANDARD.md`, `docs/MCP_SETUP.md`, and `docs/XML_TEMPLATE.md`, and complete keyboard shortcuts.
+
+### Fixed
+- **Child Layer Effects Inside Groups:** `encode_group_into_layer()` in `dm-render` now executes each child element's enabled effect stack (including Dual Kawase / Edge Blur and backdrop reads) in isolated scratch buffers for `Normal`, `Mask`, and `Exclude` groups.
+- **Dynamic `M4aAudio` Multi-Clip Export:** Replaced hardcoded `[1:a]`..`[4:a]` stream replacement with `build_audio_filter_complex_with_offset(..., 0)` so audio-only exports work reliably with 5+ audio clips.
+
 ## [1.2.0] - 2026-12-30
 
 ### Added

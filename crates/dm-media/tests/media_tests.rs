@@ -308,3 +308,34 @@ fn pexels_cache_path_resolution_is_deterministic_under_mosyn_media_cache() {
     assert_eq!(path.file_name().unwrap().to_str().unwrap(), "photo_42.evilpng");
     assert_eq!(path.parent().unwrap(), cache_dir);
 }
+
+#[test]
+fn audio_filter_complex_offset_handles_six_clips() {
+    let clips: Vec<ExportAudioClip> = (0..6)
+        .map(|i| ExportAudioClip {
+            path: std::path::PathBuf::from(format!("clip_{i}.wav")),
+            start_ms: i * 1000,
+            in_ms: 0,
+            duration_ms: 1500,
+            gain: 1.0,
+        })
+        .collect();
+
+    let m4a_filter = build_audio_filter_complex_with_offset(&clips, 10_000, 0);
+    for i in 0..6 {
+        assert!(
+            m4a_filter.contains(&format!("[{i}:a]")),
+            "expected [{i}:a] in m4a filter: {m4a_filter}"
+        );
+    }
+    assert!(m4a_filter.contains("amix=inputs=6"));
+
+    let mux_filter = build_audio_filter_complex(&clips, 10_000);
+    for i in 1..=6 {
+        assert!(
+            mux_filter.contains(&format!("[{i}:a]")),
+            "expected [{i}:a] in mux filter: {mux_filter}"
+        );
+    }
+    assert!(!mux_filter.contains("[0:a]"));
+}

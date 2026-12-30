@@ -13,8 +13,9 @@ pub use audio_clock::AudioClock;
 pub use encoder::{FfmpegSidecarBackend, MediaEncoderBackend};
 pub use error::MediaError;
 pub use export::{
-    build_audio_filter_complex, collect_scene_audio_clips, start_export, ExportAudioClip,
-    ExportContainer, ExportEffectAsset, ExportHandle, ExportProgress, ExportSettings,
+    build_audio_filter_complex, build_audio_filter_complex_with_offset, collect_scene_audio_clips,
+    start_export, ExportAudioClip, ExportContainer, ExportEffectAsset, ExportHandle,
+    ExportProgress, ExportSettings,
 };
 pub use ffmpeg::{
     compute_waveform_peaks, decode_video_frame_rgba, extract_audio_pcm_f32, ffmpeg_available,

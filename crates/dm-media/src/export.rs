@@ -207,16 +207,25 @@ pub fn start_export(scene: Scene, settings: ExportSettings) -> ExportHandle {
     }
 }
 
-/// Builds the FFmpeg audio `-filter_complex` graph that honors each clip's `start_ms` offset
-/// (`adelay`), trims to `in_ms`/`duration_ms`, pads trailing silence to `whole_dur = dur_sec`
-/// (`apad`), and NEVER uses `-shortest` so video duration stays strictly equal to the composition.
+/// Builds the FFmpeg audio `-filter_complex` graph assuming input `0` is video (`pipe:0`)
+/// and audio clips start at input index `1`.
 pub fn build_audio_filter_complex(clips: &[ExportAudioClip], comp_duration_ms: i32) -> String {
+    build_audio_filter_complex_with_offset(clips, comp_duration_ms, 1)
+}
+
+/// Builds the FFmpeg audio `-filter_complex` graph with a configurable starting input index
+/// (`1` when muxed with video, `0` for audio-only `M4aAudio` exports) supporting any number of clips.
+pub fn build_audio_filter_complex_with_offset(
+    clips: &[ExportAudioClip],
+    comp_duration_ms: i32,
+    input_offset: usize,
+) -> String {
     let total_sec = (f64::from(comp_duration_ms.max(1)) / 1000.0).max(0.001);
     let mut parts = Vec::new();
     let mut labels = Vec::new();
 
     for (idx, clip) in clips.iter().enumerate() {
-        let input_idx = idx + 1;
+        let input_idx = idx + input_offset;
         let in_sec = f64::from(clip.in_ms.max(0)) / 1000.0;
         let dur_sec = f64::from(clip.duration_ms.max(1)) / 1000.0;
         let out_lbl = format!("[a{idx}]");
@@ -293,12 +302,7 @@ fn run_export(
         }
         let mut cmd = hidden_command("ffmpeg");
         cmd.arg("-y").arg("-v").arg("error");
-        // Dummy silent input 0? Reuse 1-based offset cleanly by putting a tiny null video? Even simpler: pass clip 0 directly when 1 clip starts at 0, or offset index.
-        let filter = build_audio_filter_complex(&audio_clips, settings.duration_ms)
-            .replace("[1:a]", "[0:a]")
-            .replace("[2:a]", "[1:a]")
-            .replace("[3:a]", "[2:a]")
-            .replace("[4:a]", "[3:a]");
+        let filter = build_audio_filter_complex_with_offset(&audio_clips, settings.duration_ms, 0);
         for clip in &audio_clips {
             cmd.arg("-i").arg(&clip.path);
         }

@@ -165,6 +165,13 @@ impl AnimProp {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CopiedKeyframeValue {
+    Vec3(Vec3),
+    Vec2(Vec2),
+    Float(f32),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SelectedKeyframe {
     pub element_id: ElementId,
@@ -340,6 +347,7 @@ pub struct EditorController {
     pub timeline_scroll_drag: Option<(f32, f64)>,
     pub viewport: ViewportState,
     pub easing_clipboard: Option<Easing>,
+    pub keyframe_clipboard: Option<(AnimProp, CopiedKeyframeValue, Easing)>,
     pub dashboard_search: String,
     pub dashboard_sort: DashboardSort,
     pub rename_target: Option<(Uuid, String)>,
@@ -500,6 +508,7 @@ impl EditorController {
             timeline_scroll_drag: None,
             viewport: ViewportState::default(),
             easing_clipboard: None,
+            keyframe_clipboard: None,
             dashboard_search: String::new(),
             dashboard_sort: DashboardSort::Recent,
             rename_target: None,
@@ -1919,6 +1928,168 @@ impl EditorController {
         self.timeline_reveal_playhead = true;
     }
 
+    /// Copies the currently selected keyframe's property, value, and easing curve.
+    pub fn copy_selected_keyframe(&mut self) -> bool {
+        let Some(sk) = self
+            .selected_keyframe
+            .filter(|sk| self.is_keyframe_context_active(sk.element_id, sk.prop))
+        else {
+            return false;
+        };
+        let Some(el) = self.scene.element(sk.element_id) else {
+            return false;
+        };
+        let copied = match sk.prop {
+            AnimProp::Location => el
+                .transform
+                .location
+                .keyframes
+                .get(sk.index)
+                .map(|k| (CopiedKeyframeValue::Vec3(k.value), k.easing.clone())),
+            AnimProp::Pivot => el
+                .transform
+                .pivot
+                .keyframes
+                .get(sk.index)
+                .map(|k| (CopiedKeyframeValue::Vec2(k.value), k.easing.clone())),
+            AnimProp::Scale => el
+                .transform
+                .scale
+                .keyframes
+                .get(sk.index)
+                .map(|k| (CopiedKeyframeValue::Vec2(k.value), k.easing.clone())),
+            AnimProp::Rotation => el
+                .transform
+                .rotation
+                .keyframes
+                .get(sk.index)
+                .map(|k| (CopiedKeyframeValue::Float(k.value), k.easing.clone())),
+            AnimProp::Opacity => el
+                .transform
+                .opacity
+                .keyframes
+                .get(sk.index)
+                .map(|k| (CopiedKeyframeValue::Float(k.value), k.easing.clone())),
+            AnimProp::Skew => el
+                .transform
+                .skew
+                .keyframes
+                .get(sk.index)
+                .map(|k| (CopiedKeyframeValue::Vec2(k.value), k.easing.clone())),
+            AnimProp::TextSize => el.text.as_ref().and_then(|t| {
+                t.size
+                    .keyframes
+                    .get(sk.index)
+                    .map(|k| (CopiedKeyframeValue::Float(k.value), k.easing.clone()))
+            }),
+            AnimProp::TextLineHeight => el.text.as_ref().and_then(|t| {
+                t.line_height
+                    .keyframes
+                    .get(sk.index)
+                    .map(|k| (CopiedKeyframeValue::Float(k.value), k.easing.clone()))
+            }),
+            AnimProp::TextTracking => el.text.as_ref().and_then(|t| {
+                t.tracking
+                    .keyframes
+                    .get(sk.index)
+                    .map(|k| (CopiedKeyframeValue::Float(k.value), k.easing.clone()))
+            }),
+        };
+        if let Some((val, easing)) = copied {
+            self.keyframe_clipboard = Some((sk.prop, val, easing));
+            self.status_message = format!("Copied {:?} keyframe", sk.prop);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Pastes the copied keyframe onto the selected layer at the current playhead time.
+    pub fn paste_keyframe_at_playhead(&mut self) -> bool {
+        let Some((prop, val, easing)) = self.keyframe_clipboard.clone() else {
+            return false;
+        };
+        let Some(sel_id) = self.primary_selection() else {
+            self.status_message = "Select a layer before pasting keyframe".to_string();
+            return false;
+        };
+        let Some(before) = self.scene.element(sel_id).cloned() else {
+            return false;
+        };
+        let mut after = before.clone();
+        let dur_ms = f64::from((after.end_time_ms - after.start_time_ms).max(0));
+        let local_t = (self.playhead_ms - f64::from(after.start_time_ms)).clamp(0.0, dur_ms);
+        let ok = match (prop, val) {
+            (AnimProp::Location, CopiedKeyframeValue::Vec3(v)) => after
+                .transform
+                .location
+                .set_keyframe(Keyframe::new(v, local_t).with_easing(easing), 0.5)
+                .is_ok(),
+            (AnimProp::Pivot, CopiedKeyframeValue::Vec2(v)) => after
+                .transform
+                .pivot
+                .set_keyframe(Keyframe::new(v, local_t).with_easing(easing), 0.5)
+                .is_ok(),
+            (AnimProp::Scale, CopiedKeyframeValue::Vec2(v)) => after
+                .transform
+                .scale
+                .set_keyframe(Keyframe::new(v, local_t).with_easing(easing), 0.5)
+                .is_ok(),
+            (AnimProp::Rotation, CopiedKeyframeValue::Float(f)) => after
+                .transform
+                .rotation
+                .set_keyframe(Keyframe::new(f, local_t).with_easing(easing), 0.5)
+                .is_ok(),
+            (AnimProp::Opacity, CopiedKeyframeValue::Float(f)) => after
+                .transform
+                .opacity
+                .set_keyframe(
+                    Keyframe::new(f.clamp(0.0, 1.0), local_t).with_easing(easing),
+                    0.5,
+                )
+                .is_ok(),
+            (AnimProp::Skew, CopiedKeyframeValue::Vec2(v)) => after
+                .transform
+                .skew
+                .set_keyframe(Keyframe::new(v, local_t).with_easing(easing), 0.5)
+                .is_ok(),
+            (AnimProp::TextSize, CopiedKeyframeValue::Float(f)) => after
+                .text
+                .as_mut()
+                .is_some_and(|t| {
+                    t.size
+                        .set_keyframe(Keyframe::new(f.max(1.0), local_t).with_easing(easing), 0.5)
+                        .is_ok()
+                }),
+            (AnimProp::TextLineHeight, CopiedKeyframeValue::Float(f)) => after
+                .text
+                .as_mut()
+                .is_some_and(|t| {
+                    t.line_height
+                        .set_keyframe(Keyframe::new(f, local_t).with_easing(easing), 0.5)
+                        .is_ok()
+                }),
+            (AnimProp::TextTracking, CopiedKeyframeValue::Float(f)) => after
+                .text
+                .as_mut()
+                .is_some_and(|t| {
+                    t.tracking
+                        .set_keyframe(Keyframe::new(f, local_t).with_easing(easing), 0.5)
+                        .is_ok()
+                }),
+            _ => false,
+        };
+        if ok {
+            self.commit_element_edit("Paste Keyframe", before, after);
+            self.timeline_reveal_playhead = true;
+            self.status_message = format!("Pasted {:?} keyframe at {:.0} ms", prop, local_t);
+            true
+        } else {
+            self.status_message = format!("Cannot paste {:?} keyframe onto this layer", prop);
+            false
+        }
+    }
+
     /// Jumps playhead directly to the end (`end_time_ms`) of the selected layer
     /// (or the composition end when no layer is selected).
     pub fn jump_to_layer_end(&mut self) {
@@ -2255,5 +2426,40 @@ mod tests {
         assert!((ctrl.playhead_ms - 10_000.0).abs() < 1e-6);
         ctrl.jump_to_layer_start();
         assert!((ctrl.playhead_ms - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn keyframe_copy_paste_at_playhead_with_undo() {
+        let mut ctrl = EditorController::load_or_default();
+        ctrl.scene.total_time_ms = 5_000;
+        let mut el = SceneElement::new(10, "Animated", SceneElementType::Shape);
+        el.id = 10;
+        el.start_time_ms = 1_000;
+        el.end_time_ms = 4_000;
+        el.transform
+            .rotation
+            .set_keyframe(Keyframe::new(45.0, 0.0).with_easing(Easing::EASE_IN_OUT), 0.5)
+            .unwrap();
+        ctrl.scene.elements = vec![el];
+
+        ctrl.select_only(10);
+        ctrl.inspector_tab = InspectorTab::MoveTransform;
+        ctrl.selected_keyframe = Some(SelectedKeyframe {
+            element_id: 10,
+            prop: AnimProp::Rotation,
+            index: 0,
+        });
+        assert!(ctrl.copy_selected_keyframe());
+
+        ctrl.playhead_ms = 2_500.0; // local_t = 1500ms
+        assert!(ctrl.paste_keyframe_at_playhead());
+        let kfs = &ctrl.scene.element(10).unwrap().transform.rotation.keyframes;
+        assert_eq!(kfs.len(), 2);
+        assert!((kfs[1].time_ms - 1_500.0).abs() < 1e-4);
+        assert!((kfs[1].value - 45.0).abs() < 1e-4);
+        assert_eq!(kfs[1].easing, Easing::EASE_IN_OUT);
+
+        ctrl.perform_undo();
+        assert_eq!(ctrl.scene.element(10).unwrap().transform.rotation.keyframes.len(), 1);
     }
 }

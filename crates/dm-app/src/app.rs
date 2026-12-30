@@ -164,6 +164,10 @@ impl MotionApp {
                 self.ctrl.ungroup_selected();
             } else if cmd && i.key_pressed(egui::Key::G) {
                 self.ctrl.group_selected(dm_core::GroupMode::Normal);
+            } else if cmd && i.key_pressed(egui::Key::C) {
+                self.ctrl.copy_selected_keyframe();
+            } else if cmd && i.key_pressed(egui::Key::V) {
+                self.ctrl.paste_keyframe_at_playhead();
             } else if cmd && i.key_pressed(egui::Key::D) {
                 self.ctrl.duplicate_selected_layer();
             } else if i.key_pressed(egui::Key::Space) {
