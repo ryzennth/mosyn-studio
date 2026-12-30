@@ -400,11 +400,14 @@ pub struct EditorController {
     pub live_sync_flash_until: Option<std::time::Instant>,
     pub inspector_collapsed: bool,
     pub timeline_collapsed: bool,
+    pub fullscreen_preview: bool,
     pub autosave_dir: PathBuf,
     pub autosave_dirty_since: Option<std::time::Instant>,
     pub autosave_last_saved: Option<std::time::Instant>,
     pub pending_recovery: Option<AutosaveMetadata>,
     pub missing_media: Vec<MissingMediaRef>,
+    pub plugins: crate::plugins_ui::PluginsUiState,
+    pub effects_dirty: bool,
 }
 
 impl EditorController {
@@ -557,14 +560,37 @@ impl EditorController {
             live_sync_flash_until: None,
             inspector_collapsed: false,
             timeline_collapsed: false,
+            fullscreen_preview: false,
             autosave_dir,
             autosave_dirty_since: None,
             autosave_last_saved: None,
             pending_recovery,
             missing_media: Vec::new(),
+            plugins: crate::plugins_ui::PluginsUiState::default(),
+            effects_dirty: false,
         };
+        ctrl.reload_effect_plugins();
         ctrl.refresh_projects_from_disk(false);
         ctrl
+    }
+
+    /// Rebuilds `effect_registry` from built-in effects merged with all enabled `Effect` plugins.
+    pub fn reload_effect_plugins(&mut self) {
+        let mut reg = discover_effect_registry();
+        let mut plugin_fx_count = 0_usize;
+        for dir in self.plugins.registry.enabled_effect_dirs() {
+            if let Ok(n) = reg.merge_from_dir(&dir) {
+                plugin_fx_count += n;
+            }
+        }
+        self.effect_registry = reg;
+        self.effects_dirty = true;
+        if plugin_fx_count > 0 {
+            self.status_message = format!(
+                "Loaded {} effects ({plugin_fx_count} from plugins)",
+                self.effect_registry.len()
+            );
+        }
     }
 
     /// Returns the shared default projects folder (Settings override or `<Documents>/Mosyn Studio/Projects`).
@@ -1893,6 +1919,66 @@ impl EditorController {
         self.timeline_reveal_playhead = true;
     }
 
+    /// Jumps playhead directly to the end (`end_time_ms`) of the selected layer
+    /// (or the composition end when no layer is selected).
+    pub fn jump_to_layer_end(&mut self) {
+        let max_ms = f64::from(self.scene.total_time_ms.max(0));
+        let (target_ms, label) = if let Some(el) =
+            self.primary_selection().and_then(|id| self.scene.element(id))
+        {
+            (f64::from(el.end_time_ms).clamp(0.0, max_ms), Some(el.label.clone()))
+        } else {
+            (max_ms, None)
+        };
+        self.playhead_ms = target_ms;
+        self.timeline_reveal_playhead = true;
+        if self.is_playing {
+            self.audio_clock.seek_ms(target_ms);
+        }
+        self.status_message = match label {
+            Some(name) => format!("Jumped to end of '{name}' ({:.0} ms)", target_ms),
+            None => format!("Jumped to end of composition ({:.0} ms)", target_ms),
+        };
+    }
+
+    /// Jumps playhead directly to the start (`start_time_ms`) of the selected layer
+    /// (or `0 ms` when no layer is selected).
+    pub fn jump_to_layer_start(&mut self) {
+        let max_ms = f64::from(self.scene.total_time_ms.max(0));
+        let (target_ms, label) = if let Some(el) =
+            self.primary_selection().and_then(|id| self.scene.element(id))
+        {
+            (f64::from(el.start_time_ms).clamp(0.0, max_ms), Some(el.label.clone()))
+        } else {
+            (0.0, None)
+        };
+        self.playhead_ms = target_ms;
+        self.timeline_reveal_playhead = true;
+        if self.is_playing {
+            self.audio_clock.seek_ms(target_ms);
+        }
+        self.status_message = match label {
+            Some(name) => format!("Jumped to start of '{name}' ({:.0} ms)", target_ms),
+            None => "Jumped to start of composition (0 ms)".to_string(),
+        };
+    }
+
+    /// Toggles distraction-free fullscreen preview and requests OS window fullscreen.
+    pub fn set_fullscreen_preview(&mut self, ctx: &egui::Context, enabled: bool) {
+        if self.fullscreen_preview == enabled {
+            return;
+        }
+        self.fullscreen_preview = enabled;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(enabled));
+        if enabled {
+            self.viewport.zoom = 1.0;
+            self.viewport.pan = Vec2::ZERO;
+            self.status_message = "Fullscreen Preview (press F11 or Esc to exit)".to_string();
+        } else {
+            self.status_message = "Exited Fullscreen Preview".to_string();
+        }
+    }
+
     pub fn format_timecode(ms: f64, fps: f64) -> String {
         let total_sec = (ms / 1000.0).max(0.0);
         let mins = (total_sec / 60.0).floor() as u32;
@@ -2139,5 +2225,35 @@ mod tests {
         assert!(ctrl.is_effect_keyframe_context_active(1, 10));
         assert!(!ctrl.is_effect_keyframe_context_active(1, 11));
         assert!(!ctrl.is_effect_keyframe_context_active(2, 10));
+    }
+
+    #[test]
+    fn arrow_jump_targets_selected_layer_bounds_or_scene_bounds() {
+        let mut ctrl = EditorController::load_or_default();
+        ctrl.scene.total_time_ms = 10_000;
+        let mut el = SceneElement::new(7, "Clip A", SceneElementType::Shape);
+        el.id = 7;
+        el.start_time_ms = 2_400;
+        el.end_time_ms = 6_800;
+        ctrl.scene.elements = vec![el];
+
+        // Selected layer: Up -> end_time_ms, Down -> start_time_ms
+        ctrl.select_only(7);
+        ctrl.playhead_ms = 1_000.0;
+        ctrl.jump_to_layer_end();
+        assert!((ctrl.playhead_ms - 6_800.0).abs() < 1e-6);
+        assert!(ctrl.timeline_reveal_playhead);
+
+        ctrl.timeline_reveal_playhead = false;
+        ctrl.jump_to_layer_start();
+        assert!((ctrl.playhead_ms - 2_400.0).abs() < 1e-6);
+        assert!(ctrl.timeline_reveal_playhead);
+
+        // No selection: Up -> composition end, Down -> 0 ms
+        ctrl.deselect_layer();
+        ctrl.jump_to_layer_end();
+        assert!((ctrl.playhead_ms - 10_000.0).abs() < 1e-6);
+        ctrl.jump_to_layer_start();
+        assert!((ctrl.playhead_ms - 0.0).abs() < 1e-6);
     }
 }

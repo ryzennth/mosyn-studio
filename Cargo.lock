@@ -796,6 +796,7 @@ version = "1.2.0"
 dependencies = [
  "dm-core",
  "dm-media",
+ "dm-plugins",
  "dm-render",
  "dm-script",
  "dm-storage",
@@ -851,6 +852,22 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.27",
  "ureq",
+]
+
+[[package]]
+name = "dm-plugins"
+version = "1.2.0"
+dependencies = [
+ "directories",
+ "dm-media",
+ "dm-storage",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.27",
+ "toml",
+ "ureq",
+ "zip",
 ]
 
 [[package]]

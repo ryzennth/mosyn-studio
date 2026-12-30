@@ -1,0 +1,18 @@
+id = "plugin_warm_vintage"
+name = "Warm Vintage"
+description = "Subtle warm sepia tint for linear premultiplied compositing."
+category = "color"
+tags = ["plugin", "example", "vintage", "sepia"]
+effect_type = "shader"
+
+[[params]]
+id = "intensity"
+label = "Intensity"
+data_type = "float"
+control = { control = "slider", slider_type = "percent", min = 0.0, max = 1.0, step = 0.01 }
+default_value = { kind = "float", value = { value = 0.45 } }
+
+[[passes]]
+name = "warm_vintage_pass"
+shader_id = "plugin_warm_vintage"
+reads_previous = true

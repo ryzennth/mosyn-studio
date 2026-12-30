@@ -3,7 +3,7 @@ use dm_storage::UiTheme;
 use egui::{self, Align, Layout, RichText, Stroke};
 
 use crate::app_icon;
-use crate::canvas::{show_canvas, GpuViewportBridge};
+use crate::canvas::{show_canvas, show_fullscreen_preview, GpuViewportBridge};
 use crate::dashboard::show_dashboard;
 use crate::effects_ui::show_effect_browser_modal;
 use crate::export_ui::show_export_dialog;
@@ -12,6 +12,7 @@ use crate::inspector::{show_graph_editor_window, show_inspector};
 use crate::layer_menu::{
     apply_layer_menu_action, show_layer_context_menu, show_layer_info_modal, LayerMenuAction,
 };
+use crate::plugins_ui::show_plugins_window;
 use crate::settings_ui::{show_about_dialog, show_settings_dialog};
 use crate::stock_media_ui::show_stock_media_window;
 use crate::state::{
@@ -97,6 +98,10 @@ impl MotionApp {
                 self.ctrl.stock_media_open = false;
                 return;
             }
+            if self.ctrl.plugins.open {
+                self.ctrl.plugins.open = false;
+                return;
+            }
             if self.ctrl.settings_open {
                 self.ctrl.settings_open = false;
                 return;
@@ -114,6 +119,10 @@ impl MotionApp {
                 self.ctrl.status_message = "Eyedropper cancelled".to_string();
                 return;
             }
+            if self.ctrl.fullscreen_preview {
+                self.ctrl.set_fullscreen_preview(ctx, false);
+                return;
+            }
             if self.ctrl.screen == Screen::Editor && !ctx.egui_wants_keyboard_input() {
                 self.ctrl.deselect_layer();
                 return;
@@ -124,6 +133,7 @@ impl MotionApp {
             && !self.ctrl.effect_browser_open
             && !self.ctrl.font_browser_open
             && !self.ctrl.stock_media_open
+            && !self.ctrl.plugins.open
             && ctx.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::O))
         {
             self.ctrl.open_project_dialog();
@@ -133,6 +143,7 @@ impl MotionApp {
             || self.ctrl.effect_browser_open
             || self.ctrl.font_browser_open
             || self.ctrl.stock_media_open
+            || self.ctrl.plugins.open
             || ctx.egui_wants_keyboard_input()
         {
             return;
@@ -185,10 +196,17 @@ impl MotionApp {
                 } else {
                     self.ctrl.remove_selected_layer();
                 }
+            } else if i.key_pressed(egui::Key::F11) {
+                let next = !self.ctrl.fullscreen_preview;
+                self.ctrl.set_fullscreen_preview(ctx, next);
             } else if i.key_pressed(egui::Key::ArrowLeft) {
                 self.ctrl.step_frame(-1);
             } else if i.key_pressed(egui::Key::ArrowRight) {
                 self.ctrl.step_frame(1);
+            } else if i.key_pressed(egui::Key::ArrowUp) {
+                self.ctrl.jump_to_layer_end();
+            } else if i.key_pressed(egui::Key::ArrowDown) {
+                self.ctrl.jump_to_layer_start();
             }
         });
     }
@@ -244,6 +262,10 @@ impl MotionApp {
     }
 
     fn show_editor(&mut self, ui: &mut egui::Ui) {
+        if self.ctrl.fullscreen_preview {
+            show_fullscreen_preview(&mut self.ctrl, self.gpu_bridge.as_mut(), ui);
+            return;
+        }
         let pal = Palette::for_theme(self.ctrl.config.theme);
 
         // 1. Compact Top Toolbar (Back · Clickable Project Name · Undo/Redo · Draft · Export · Settings)
@@ -260,6 +282,7 @@ impl MotionApp {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     if icons::icon_button(ui, code::ARROW_LEFT, 14.5, "Back to Dashboard").clicked()
                     {
+                        self.ctrl.set_fullscreen_preview(ui.ctx(), false);
                         self.ctrl.is_playing = false;
                         self.ctrl.audio_clock.set_playing(false);
                         self.ctrl.header_renaming = false;
@@ -401,6 +424,9 @@ impl MotionApp {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         if icons::icon_button(ui, code::SETTINGS, 14.5, "Settings").clicked() {
                             self.ctrl.settings_open = true;
+                        }
+                        if icons::icon_button(ui, code::BOX, 14.0, "Plugin Store & Manager").clicked() {
+                            self.ctrl.plugins.open = true;
                         }
                         if icons::primary_icon_button(
                             ui,
@@ -739,6 +765,13 @@ impl eframe::App for MotionApp {
                 show_stock_media_window(&mut self.ctrl, &ctx);
             }
         }
+        if self.ctrl.effects_dirty {
+            if let Some(bridge) = self.gpu_bridge.as_mut() {
+                bridge.sync_effects(&self.ctrl.effect_registry);
+            }
+            self.ctrl.effects_dirty = false;
+        }
+        show_plugins_window(&mut self.ctrl, &ctx);
         show_settings_dialog(&mut self.ctrl, &ctx);
         show_about_dialog(&mut self.ctrl, self.app_icon_tex.as_ref(), &ctx);
     }

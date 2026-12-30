@@ -307,6 +307,8 @@ pub fn show_about_dialog(
             ui.monospace("Space        Play / Pause");
             ui.monospace("J / K / L    Reverse / Pause / Forward");
             ui.monospace("Left / Right Step 1 frame");
+            ui.monospace("Up / Down    Jump to layer end / start");
+            ui.monospace("F11          Fullscreen preview (Esc exits)");
             ui.monospace("Ctrl+Z / Y   Undo / Redo");
             ui.monospace("Ctrl+O       Open .dmproj project");
             ui.monospace("Ctrl+S       Save .dmproj bundle");

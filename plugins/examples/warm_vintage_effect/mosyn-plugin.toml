@@ -1,0 +1,12 @@
+id = "com.mosyn.example.warm_vintage"
+name = "Warm Vintage (Example)"
+version = "1.0.0"
+api_version = 1
+kind = "effect"
+description = "Reference community effect plugin applying subtle warm sepia tint in linear premultiplied alpha."
+author = "Mosyn Studio"
+license = "MIT OR Apache-2.0"
+entry = "effects"
+capabilities = ["effect_shader"]
+permissions = []
+tags = ["example", "color", "vintage"]

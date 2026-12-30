@@ -46,6 +46,14 @@ impl GpuViewportBridge {
         }
     }
 
+    /// Registers any newly loaded plugin effects lazily onto the shared GPU renderer.
+    pub fn sync_effects(&mut self, registry: &EffectRegistry) {
+        for loaded in registry.iter() {
+            self.renderer
+                .register_effect_lazy(loaded.schema.clone(), loaded.wgsl_source.clone());
+        }
+    }
+
     /// Samples exact linear->sRGB color from the rendered offscreen buffer at normalized UV `[0..1]`.
     pub fn sample_pixel_srgb(&mut self, u: f32, v: f32) -> Option<dm_core::Color> {
         let (w, h) = self.tex_size;
@@ -136,6 +144,156 @@ impl Drop for GpuViewportBridge {
             self.render_state.renderer.write().free_texture(&id);
         }
     }
+}
+
+/// Renders distraction-free Fullscreen Preview filling the entire viewport with a clean
+/// floating transport bar (Play/Pause, scrubber, timecode, and Exit Fullscreen).
+pub fn show_fullscreen_preview(
+    ctrl: &mut EditorController,
+    bridge: Option<&mut GpuViewportBridge>,
+    ui: &mut egui::Ui,
+) {
+    let pal = Palette::for_theme(ctrl.config.theme);
+
+    egui::Panel::bottom("fullscreen_transport")
+        .resizable(false)
+        .frame(
+            egui::Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(16, 18, 24, 240))
+                .inner_margin(egui::Margin::symmetric(16, 9))
+                .stroke(Stroke::new(0.75, pal.border)),
+        )
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                if icons::icon_button(ui, code::SKIP_BACK, 14.0, "Jump to Start").clicked() {
+                    ctrl.playhead_ms = 0.0;
+                    ctrl.audio_clock.seek_ms(0.0);
+                }
+                let play_icon = if ctrl.is_playing {
+                    code::PAUSE
+                } else {
+                    code::PLAY
+                };
+                let play_btn = egui::Button::new(icons::glyph_colored(
+                    play_icon,
+                    15.0,
+                    Color32::WHITE,
+                ))
+                .fill(pal.accent_fill)
+                .stroke(Stroke::NONE)
+                .min_size(EguiVec2::new(40.0, 28.0))
+                .corner_radius(14.0);
+                if ui
+                    .add(play_btn)
+                    .on_hover_text("Play / Pause (Space)")
+                    .clicked()
+                {
+                    ctrl.is_playing = !ctrl.is_playing;
+                    ctrl.playback_rate = 1.0;
+                    ctrl.audio_clock.set_playing(ctrl.is_playing);
+                    if ctrl.is_playing {
+                        ctrl.audio_clock.seek_ms(ctrl.playhead_ms);
+                    }
+                }
+
+                ui.monospace(
+                    egui::RichText::new(EditorController::format_timecode(
+                        ctrl.playhead_ms,
+                        ctrl.scene.fps(),
+                    ))
+                    .size(12.5)
+                    .color(pal.text_primary),
+                );
+
+                let total_ms = f64::from(ctrl.scene.total_time_ms.max(1));
+                let mut t = ctrl.playhead_ms.clamp(0.0, total_ms);
+                let slider_w = (ui.available_width() - 220.0).max(120.0);
+                ui.spacing_mut().slider_width = slider_w;
+                if ui
+                    .add(egui::Slider::new(&mut t, 0.0..=total_ms).show_value(false))
+                    .changed()
+                {
+                    ctrl.playhead_ms = t;
+                    ctrl.timeline_reveal_playhead = true;
+                    if ctrl.is_playing {
+                        ctrl.audio_clock.seek_ms(t);
+                    }
+                }
+
+                ui.monospace(
+                    egui::RichText::new(EditorController::format_timecode(
+                        total_ms,
+                        ctrl.scene.fps(),
+                    ))
+                    .small()
+                    .color(pal.text_muted),
+                );
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icons::icon_text_button(
+                        ui,
+                        code::CLOSE,
+                        "Exit Fullscreen",
+                        "Exit Fullscreen Preview (F11 / Esc)",
+                    )
+                    .clicked()
+                    {
+                        ctrl.set_fullscreen_preview(ui.ctx(), false);
+                    }
+                });
+            });
+        });
+
+    egui::CentralPanel::default()
+        .frame(egui::Frame::new().fill(Color32::from_rgb(8, 9, 12)))
+        .show(ui, |ui| {
+            let avail = ui.available_size();
+            let (canvas_rect, resp) = ui.allocate_exact_size(avail, Sense::click());
+            if resp.double_clicked() {
+                ctrl.set_fullscreen_preview(ui.ctx(), false);
+            } else if resp.clicked() {
+                ctrl.is_playing = !ctrl.is_playing;
+                ctrl.playback_rate = 1.0;
+                ctrl.audio_clock.set_playing(ctrl.is_playing);
+                if ctrl.is_playing {
+                    ctrl.audio_clock.seek_ms(ctrl.playhead_ms);
+                }
+            }
+
+            let scene_w = ctrl.scene.width.max(1) as f32;
+            let scene_h = ctrl.scene.height.max(1) as f32;
+            let fit_scale = ((canvas_rect.width() - 16.0) / scene_w)
+                .min((canvas_rect.height() - 16.0) / scene_h)
+                .max(0.05);
+            let comp_size = EguiVec2::new(scene_w * fit_scale, scene_h * fit_scale);
+            let comp_rect = Rect::from_center_size(canvas_rect.center(), comp_size);
+
+            let render_w = (scene_w * fit_scale).clamp(160.0, scene_w.min(1920.0)) as u32;
+            let render_h = (scene_h * fit_scale).clamp(90.0, scene_h.min(1080.0)) as u32;
+
+            let painter = ui.painter_at(canvas_rect);
+            painter.rect_filled(canvas_rect, 0.0, Color32::from_rgb(8, 9, 12));
+            if let Some(b) = bridge {
+                if let Some(tex_id) = b.render(ctrl, render_w, render_h) {
+                    painter.image(
+                        tex_id,
+                        comp_rect,
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
+            } else {
+                painter.rect_filled(comp_rect, 0.0, pal.bg_panel);
+                painter.text(
+                    comp_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "No GPU RenderState",
+                    egui::FontId::proportional(14.0),
+                    pal.text_secondary,
+                );
+            }
+        });
 }
 
 /// Center GPU preview canvas with zoom (`Scroll`), pan (`Middle-Drag`), snap guides,
@@ -285,12 +443,25 @@ pub fn show_canvas(
                         },
                     );
 
-                    // RIGHT: Snap · Zoom Out · % · Zoom In · Fit
+                    // RIGHT: Snap · Zoom Out · % · Zoom In · Fit · Fullscreen Preview
                     ui.allocate_ui_with_layout(
                         EguiVec2::new(side_w, row_h),
                         egui::Layout::right_to_left(egui::Align::Center),
                         |ui| {
                             ui.spacing_mut().item_spacing.x = 3.0;
+                            if icons::icon_toggle(
+                                ui,
+                                code::EXPAND,
+                                13.0,
+                                ctrl.fullscreen_preview,
+                                pal.accent_fill,
+                                "Fullscreen Preview (F11 / Esc to exit)",
+                            )
+                            .clicked()
+                            {
+                                let next = !ctrl.fullscreen_preview;
+                                ctrl.set_fullscreen_preview(ui.ctx(), next);
+                            }
                             if icons::icon_button(
                                 ui,
                                 code::MAXIMIZE,

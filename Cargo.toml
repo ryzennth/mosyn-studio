@@ -6,6 +6,7 @@ members = [
     "crates/dm-render",
     "crates/dm-media",
     "crates/dm-script",
+    "crates/dm-plugins",
     "crates/dm-app",
     "crates/dm-mcp",
 ]
@@ -56,6 +57,7 @@ dm-storage = { path = "crates/dm-storage" }
 dm-render = { path = "crates/dm-render" }
 dm-media = { path = "crates/dm-media" }
 dm-script = { path = "crates/dm-script" }
+dm-plugins = { path = "crates/dm-plugins" }
 
 [profile.release]
 opt-level = 3

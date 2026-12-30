@@ -98,6 +98,8 @@ pub struct AppConfig {
     pub default_projects_dir: String,
     /// Recently opened `.dmproj` file paths (most recent first, capped at [`Self::MAX_RECENT_PROJECTS`]).
     pub recent_projects: Vec<String>,
+    /// Optional custom Plugin Store catalog JSON URL (empty = official Mosyn Studio registry).
+    pub plugin_store_url: String,
 }
 
 impl Default for AppConfig {
@@ -122,6 +124,7 @@ impl Default for AppConfig {
             pexels_api_key: String::new(),
             default_projects_dir: String::new(),
             recent_projects: Vec::new(),
+            plugin_store_url: String::new(),
         }
     }
 }

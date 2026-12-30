@@ -378,19 +378,28 @@ pub fn show_timeline(ctrl: &mut EditorController, ui: &mut egui::Ui) {
     let visible_ms = f64::from(track_w / px_per_ms);
     let max_scroll_now = (view_total_ms - visible_ms).max(0.0);
 
-    // Go to Playhead button (center) or auto-scroll during playback / step / keyframe jump
+    // Go to Playhead button (center), smooth page-follow during playback, or reveal after step/jump
     if ctrl.timeline_center_playhead {
         ctrl.timeline_center_playhead = false;
         ctrl.timeline_reveal_playhead = false;
         ctrl.timeline_scroll_ms = (ctrl.playhead_ms - visible_ms * 0.5).clamp(0.0, max_scroll_now);
-    } else if ctrl.timeline_reveal_playhead || ctrl.is_playing {
+    } else if ctrl.timeline_reveal_playhead {
         ctrl.timeline_reveal_playhead = false;
-        let margin = (visible_ms * 0.06).min(120.0);
-        if ctrl.playhead_ms < ctrl.timeline_scroll_ms + margin {
+        let margin = (visible_ms * 0.10).min(240.0);
+        if ctrl.playhead_ms < ctrl.timeline_scroll_ms || ctrl.playhead_ms > ctrl.timeline_scroll_ms + visible_ms {
+            ctrl.timeline_scroll_ms = (ctrl.playhead_ms - visible_ms * 0.5).clamp(0.0, max_scroll_now);
+        } else if ctrl.playhead_ms < ctrl.timeline_scroll_ms + margin {
             ctrl.timeline_scroll_ms = (ctrl.playhead_ms - margin).clamp(0.0, max_scroll_now);
         } else if ctrl.playhead_ms > ctrl.timeline_scroll_ms + visible_ms - margin {
             ctrl.timeline_scroll_ms =
                 (ctrl.playhead_ms - visible_ms + margin).clamp(0.0, max_scroll_now);
+        }
+    } else if ctrl.is_playing && ctrl.timeline_scroll_drag.is_none() && ctrl.timeline_drag.is_none() {
+        // Keep the playhead progressing smoothly across the visible timeline window with lookahead.
+        if ctrl.playhead_ms < ctrl.timeline_scroll_ms {
+            ctrl.timeline_scroll_ms = (ctrl.playhead_ms - visible_ms * 0.10).clamp(0.0, max_scroll_now);
+        } else if ctrl.playhead_ms > ctrl.timeline_scroll_ms + visible_ms * 0.85 {
+            ctrl.timeline_scroll_ms = (ctrl.playhead_ms - visible_ms * 0.15).clamp(0.0, max_scroll_now);
         }
     }
 

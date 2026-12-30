@@ -151,6 +151,16 @@ pub fn show_dashboard(
                             ctrl.import_xml_template_path(&p);
                         }
                     }
+                    if icons::icon_text_button(
+                        ui,
+                        code::BOX,
+                        "Plugins",
+                        "Open Plugin Store & Manager",
+                    )
+                    .clicked()
+                    {
+                        ctrl.plugins.open = true;
+                    }
                     if icons::icon_button(ui, code::INFO, 15.0, "About & Shortcuts").clicked() {
                         ctrl.about_open = true;
                     }

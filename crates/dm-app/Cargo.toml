@@ -18,6 +18,7 @@ dm-core.workspace = true
 dm-storage.workspace = true
 dm-render.workspace = true
 dm-media.workspace = true
+dm-plugins.workspace = true
 dm-script = { workspace = true, optional = true }
 eframe.workspace = true
 egui.workspace = true

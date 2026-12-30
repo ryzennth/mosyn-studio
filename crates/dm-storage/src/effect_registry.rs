@@ -23,9 +23,17 @@ pub struct EffectRegistry {
 impl EffectRegistry {
     /// Loads every `*.toml` effect schema and its matching `*.wgsl` shader from `dir`.
     pub fn load_from_dir(dir: &Path) -> Result<Self, StorageError> {
-        let mut effects = BTreeMap::new();
+        let mut reg = Self::default();
+        let _ = reg.merge_from_dir(dir)?;
+        Ok(reg)
+    }
+
+    /// Loads and merges every `*.toml` effect schema and its matching `*.wgsl` shader from `dir`
+    /// into this registry (used for both built-in effects and installed `Effect` plugins).
+    /// Returns the number of effects loaded from `dir`.
+    pub fn merge_from_dir(&mut self, dir: &Path) -> Result<usize, StorageError> {
         if !dir.exists() {
-            return Ok(Self { effects });
+            return Ok(0);
         }
 
         let mut toml_paths = Vec::new();
@@ -44,6 +52,7 @@ impl EffectRegistry {
         }
         toml_paths.sort();
 
+        let mut count = 0_usize;
         for toml_path in toml_paths {
             let text = fs::read_to_string(&toml_path).map_err(|source| StorageError::Io {
                 path: toml_path.clone(),
@@ -63,10 +72,12 @@ impl EffectRegistry {
                 source,
             })?;
 
-            effects.insert(schema.id.clone(), LoadedEffect { schema, wgsl_source });
+            self.effects
+                .insert(schema.id.clone(), LoadedEffect { schema, wgsl_source });
+            count += 1;
         }
 
-        Ok(Self { effects })
+        Ok(count)
     }
 
     pub fn len(&self) -> usize {
