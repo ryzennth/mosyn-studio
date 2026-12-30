@@ -121,23 +121,45 @@ pub fn show_effects_tab(
 
     for i in 0..fx_count {
         let fx_id = after.effects[i].effect_id.clone();
+        let fx_inst_id = after.effects[i].instance_id;
+        let is_fx_focused = ctrl.selected_effect_instance == Some(fx_inst_id);
         let display_name = ctrl
             .effect_registry
             .get(&fx_id)
             .map(|e| e.schema.name.clone())
             .unwrap_or_else(|| fx_id.clone());
 
-        egui::Frame::new()
+        let frame_stroke = if is_fx_focused {
+            Stroke::new(1.4, pal.accent)
+        } else {
+            Stroke::new(1.0, pal.border)
+        };
+        let card_resp = egui::Frame::new()
             .fill(pal.bg_input)
-            .stroke(Stroke::new(1.0, pal.border))
+            .stroke(frame_stroke)
             .corner_radius(radius::CARD)
             .inner_margin(8.0)
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
+                let header_resp = ui.horizontal(|ui| {
                     if ui.checkbox(&mut after.effects[i].enabled, "").changed() {
                         edit_label = Some("Toggle Effect");
                     }
-                    ui.add(egui::Label::new(RichText::new(&display_name).strong()).truncate());
+                    let title_resp = ui.add(
+                        egui::Label::new(
+                            RichText::new(&display_name)
+                                .strong()
+                                .color(if is_fx_focused { pal.accent_text } else { pal.text_primary }),
+                        )
+                        .sense(Sense::click())
+                        .truncate(),
+                    );
+                    if title_resp
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Focus effect keyframes on timeline")
+                        .clicked()
+                    {
+                        ctrl.selected_effect_instance = Some(fx_inst_id);
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
                         if ui
@@ -181,6 +203,7 @@ pub fn show_effects_tab(
                         }
                     });
                 });
+                let _ = header_resp;
 
                 if let Some(loaded) = ctrl.effect_registry.get(&fx_id) {
                     for param in &loaded.schema.params {
@@ -292,6 +315,9 @@ pub fn show_effects_tab(
                     }
                 }
             });
+        if card_resp.response.interact(Sense::click()).clicked() {
+            ctrl.selected_effect_instance = Some(fx_inst_id);
+        }
         ui.add_space(4.0);
     }
 
@@ -307,7 +333,10 @@ pub fn show_effects_tab(
         }
     }
     if let Some(idx) = remove_idx {
-        after.effects.remove(idx);
+        let removed_inst = after.effects.remove(idx).instance_id;
+        if ctrl.selected_effect_instance == Some(removed_inst) {
+            ctrl.selected_effect_instance = after.effects.first().map(|f| f.instance_id);
+        }
         edit_label = Some("Remove Effect");
     }
     if let Some((a, b)) = swap_op {
@@ -1086,6 +1115,7 @@ pub fn show_effect_browser_modal(ctrl: &mut EditorController, ctx: &egui::Contex
                     params,
                 });
                 ctrl.commit_element_edit("Add Effect", before, after);
+                ctrl.selected_effect_instance = Some(next_inst);
                 ctrl.config.push_recent_effect(id);
                 ctrl.save_config();
                 ctrl.status_message = if shift_held {

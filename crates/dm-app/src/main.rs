@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 //! Mosyn Studio: Pure-Rust Motion Graphics Editor (`eframe` / `egui` + zero-copy `wgpu`).
 
 mod app;

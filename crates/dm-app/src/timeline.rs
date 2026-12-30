@@ -166,33 +166,36 @@ pub fn show_timeline(ctrl: &mut EditorController, ui: &mut egui::Ui) {
             }
         }
         if let Some(sk) = ctrl.selected_keyframe {
-            ui.separator();
-            ui.label(icons::glyph_colored(
-                code::DIAMOND,
-                12.0,
-                pal.keyframe_selected,
-            ));
-            ui.label(
-                RichText::new(format!("{} KF#{}", sk.prop.label(), sk.index + 1))
-                    .small()
-                    .strong(),
-            );
-            if icons::icon_toggle(
-                ui,
-                code::SPLINE,
-                12.5,
-                ctrl.graph_editor_open,
-                pal.accent,
-                "Edit Easing Curve for selected keyframe",
-            )
-            .clicked()
-            {
-                ctrl.active_prop = sk.prop;
-                ctrl.graph_editor_open = true;
-            }
-            if icons::icon_button(ui, code::TRASH, 12.5, "Delete selected keyframe (Del)").clicked()
-            {
-                delete_selected_keyframe(ctrl, sk);
+            if ctrl.is_keyframe_context_active(sk.element_id, sk.prop) {
+                ui.separator();
+                ui.label(icons::glyph_colored(
+                    code::DIAMOND,
+                    12.0,
+                    pal.keyframe_selected,
+                ));
+                ui.label(
+                    RichText::new(format!("{} KF#{}", sk.prop.label(), sk.index + 1))
+                        .small()
+                        .strong(),
+                );
+                if icons::icon_toggle(
+                    ui,
+                    code::SPLINE,
+                    12.5,
+                    ctrl.graph_editor_open,
+                    pal.accent,
+                    "Edit Easing Curve for selected keyframe",
+                )
+                .clicked()
+                {
+                    ctrl.active_prop = sk.prop;
+                    ctrl.graph_editor_open = true;
+                }
+                if icons::icon_button(ui, code::TRASH, 12.5, "Delete selected keyframe (Del)")
+                    .clicked()
+                {
+                    delete_selected_keyframe(ctrl, sk);
+                }
             }
         }
     });
@@ -538,6 +541,7 @@ pub fn show_timeline(ctrl: &mut EditorController, ui: &mut egui::Ui) {
     let mut started_tl_drag: Option<LayerDragState> = None;
     let mut started_clip_drag: Option<TimelineDragState> = None;
     let mut pending_menu_action: Option<LayerMenuAction> = None;
+    let mut kf_snap_guide_ms: Option<f64> = None;
     let mut visible_rows: Vec<(usize, Rect)> = Vec::new();
     let active_tl_drag = ctrl
         .layer_drag
@@ -787,6 +791,23 @@ pub fn show_timeline(ctrl: &mut EditorController, ui: &mut egui::Ui) {
             ],
             Stroke::new(0.5, pal.border),
         );
+        // First click anywhere on an unselected layer's track row (including over dimmed keyframes)
+        // focuses that layer cleanly without dragging or mutating any keyframe.
+        if !is_selected && ctrl.timeline_drag.is_none() && ctrl.layer_drag.is_none() {
+            let row_hit = row_track_rect.intersect(lane_rows_clip);
+            if row_hit.is_positive() {
+                let row_resp = ui.interact(
+                    row_hit,
+                    ui.scope_id().with(("tl_row_sel", el_snapshot.id)),
+                    Sense::click(),
+                );
+                if row_resp.clicked_by(egui::PointerButton::Primary) {
+                    let (c_held, s_held) =
+                        ui.input(|i| (i.modifiers.ctrl || i.modifiers.command, i.modifiers.shift));
+                    ctrl.handle_layer_click(el_snapshot.id, c_held, s_held);
+                }
+            }
+        }
 
         // Clip bar positioned slightly lower so keyframe diamonds sit crisply above/on top edge
         let raw_x0 = time_to_x(f64::from(el_snapshot.start_time_ms));
@@ -1009,7 +1030,11 @@ pub fn show_timeline(ctrl: &mut EditorController, ui: &mut egui::Ui) {
             }
         }
 
-        // Crisp keyframe diamonds positioned cleanly above the clip bar
+        // Keyframe diamonds positioned cleanly above the clip bar.
+        // Layer focus gate + active Move / Text / Effect context gate:
+        // - Active (layer selected AND matching Inspector context): crisp, interactive, draggable with snap.
+        // - Inactive (unselected layer OR wrong tab / unfocused effect): dimmed read-only indicator.
+        let alt_held_kf = ui.input(|i| i.modifiers.alt);
         let kf_times = collect_keyframe_refs(&el_snapshot);
         for (prop, kf_idx, local_t) in kf_times {
             let abs_t = f64::from(el_snapshot.start_time_ms) + local_t;
@@ -1018,6 +1043,56 @@ pub fn show_timeline(ctrl: &mut EditorController, ui: &mut egui::Ui) {
                 continue;
             }
             let center = Pos2::new(kx, row_y + 7.5);
+            let interactive = is_selected && ctrl.is_keyframe_context_active(el_snapshot.id, prop);
+            let selected = interactive
+                && ctrl.selected_keyframe
+                    == Some(SelectedKeyframe {
+                        element_id: el_snapshot.id,
+                        prop,
+                        index: kf_idx,
+                    });
+            let d = if selected {
+                5.4
+            } else if interactive {
+                4.2
+            } else {
+                3.4
+            };
+            let diamond = vec![
+                Pos2::new(center.x, center.y - d),
+                Pos2::new(center.x + d, center.y),
+                Pos2::new(center.x, center.y + d),
+                Pos2::new(center.x - d, center.y),
+            ];
+            let fill = if selected {
+                pal.keyframe_selected
+            } else if interactive {
+                pal.keyframe_idle
+            } else {
+                Color32::from_rgba_unmultiplied(
+                    pal.keyframe_idle.r(),
+                    pal.keyframe_idle.g(),
+                    pal.keyframe_idle.b(),
+                    75,
+                )
+            };
+            let stroke_col = if selected {
+                Color32::WHITE
+            } else if interactive {
+                pal.bg_deep
+            } else {
+                Color32::from_rgba_unmultiplied(pal.bg_deep.r(), pal.bg_deep.g(), pal.bg_deep.b(), 95)
+            };
+            lane_painter.add(egui::Shape::convex_polygon(
+                diamond,
+                fill,
+                Stroke::new(if interactive { 1.2 } else { 0.9 }, stroke_col),
+            ));
+
+            if !interactive || ctrl.timeline_drag.is_some() || ctrl.layer_drag.is_some() {
+                continue;
+            }
+
             let kf_hit = Rect::from_center_size(center, Vec2::splat(13.0)).intersect(lane_rows_clip);
             if !kf_hit.is_positive() {
                 continue;
@@ -1027,33 +1102,13 @@ pub fn show_timeline(ctrl: &mut EditorController, ui: &mut egui::Ui) {
                 ui.scope_id().with(("kf", el_snapshot.id, prop as u8, kf_idx)),
                 Sense::click_and_drag(),
             );
-            let selected = ctrl.selected_keyframe
-                == Some(SelectedKeyframe {
-                    element_id: el_snapshot.id,
-                    prop,
-                    index: kf_idx,
-                });
-            let d = if selected { 5.4 } else { 4.2 };
-            let diamond = vec![
-                Pos2::new(center.x, center.y - d),
-                Pos2::new(center.x + d, center.y),
-                Pos2::new(center.x, center.y + d),
-                Pos2::new(center.x - d, center.y),
-            ];
-            let fill = if selected {
-                pal.keyframe_selected
-            } else {
-                pal.keyframe_idle
-            };
-            let stroke_col = if selected { Color32::WHITE } else { pal.bg_deep };
-            lane_painter.add(egui::Shape::convex_polygon(
-                diamond,
-                fill,
-                Stroke::new(1.2, stroke_col),
-            ));
+            if kf_resp.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            } else if kf_resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            }
 
             if kf_resp.clicked() {
-                ctrl.select_only(el_snapshot.id);
                 ctrl.active_prop = prop;
                 ctrl.playhead_ms = abs_t.clamp(0.0, content_ms);
                 ctrl.selected_keyframe = Some(SelectedKeyframe {
@@ -1074,10 +1129,103 @@ pub fn show_timeline(ctrl: &mut EditorController, ui: &mut egui::Ui) {
             }
             if kf_resp.dragged() {
                 let dt = f64::from(kf_resp.drag_delta().x / px_per_ms);
-                if dt.abs() > 0.5 {
-                    let mut after = el_snapshot.clone();
-                    move_keyframe(&mut after, prop, kf_idx, dt);
-                    pending_commit = Some(("Move Keyframe", el_snapshot.clone(), after));
+                if dt.abs() > 0.25 {
+                    let min_t = 0.0;
+                    let max_t = dm_core::clamp_keyframe_local_time_ms(&el_snapshot, f64::INFINITY);
+                    let mut target_local = (local_t + dt).clamp(min_t, max_t);
+                    if ctrl.viewport.snap_enabled && !alt_held_kf {
+                        let snap_tol_ms = f64::from(8.0 / px_per_ms.max(1e-4));
+                        let targets = collect_snap_targets(&ctrl.scene, ctrl.playhead_ms, el_snapshot.id);
+                        let raw_abs = f64::from(el_snapshot.start_time_ms) + target_local;
+                        if let Some(snapped_abs) = find_snap_target(raw_abs, &targets, snap_tol_ms) {
+                            target_local = (snapped_abs - f64::from(el_snapshot.start_time_ms)).clamp(min_t, max_t);
+                            kf_snap_guide_ms = Some(f64::from(el_snapshot.start_time_ms) + target_local);
+                        }
+                    }
+                    let applied_dt = target_local - local_t;
+                    if applied_dt.abs() > 0.01 {
+                        let mut after = el_snapshot.clone();
+                        move_keyframe(&mut after, prop, kf_idx, applied_dt);
+                        pending_commit = Some(("Move Keyframe", el_snapshot.clone(), after));
+                    }
+                }
+            }
+        }
+
+        // Effect parameter keyframe diamonds (active only when layer selected + Effects tab + matching effect focused)
+        let fx_kfs = collect_effect_keyframe_refs(&el_snapshot);
+        for (inst_id, param_name, kf_idx, local_t) in fx_kfs {
+            let abs_t = f64::from(el_snapshot.start_time_ms) + local_t;
+            let kx = time_to_x(abs_t);
+            if kx < track_left || kx > track_right {
+                continue;
+            }
+            let center = Pos2::new(kx, row_y + 7.5);
+            let interactive = is_selected && ctrl.is_effect_keyframe_context_active(el_snapshot.id, inst_id);
+            let d = if interactive { 4.2 } else { 3.2 };
+            let diamond = vec![
+                Pos2::new(center.x, center.y - d),
+                Pos2::new(center.x + d, center.y),
+                Pos2::new(center.x, center.y + d),
+                Pos2::new(center.x - d, center.y),
+            ];
+            let fill = if interactive {
+                pal.accent
+            } else {
+                Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), 65)
+            };
+            let stroke_col = if interactive {
+                Color32::WHITE
+            } else {
+                Color32::from_rgba_unmultiplied(pal.bg_deep.r(), pal.bg_deep.g(), pal.bg_deep.b(), 90)
+            };
+            lane_painter.add(egui::Shape::convex_polygon(
+                diamond,
+                fill,
+                Stroke::new(if interactive { 1.1 } else { 0.85 }, stroke_col),
+            ));
+
+            if !interactive || ctrl.timeline_drag.is_some() || ctrl.layer_drag.is_some() {
+                continue;
+            }
+            let kf_hit = Rect::from_center_size(center, Vec2::splat(13.0)).intersect(lane_rows_clip);
+            if !kf_hit.is_positive() {
+                continue;
+            }
+            let kf_resp = ui.interact(
+                kf_hit,
+                ui.scope_id().with(("fx_kf", el_snapshot.id, inst_id, param_name.as_str(), kf_idx)),
+                Sense::click_and_drag(),
+            );
+            if kf_resp.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            } else if kf_resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            }
+            if kf_resp.clicked() {
+                ctrl.playhead_ms = abs_t.clamp(0.0, content_ms);
+            }
+            if kf_resp.dragged() {
+                let dt = f64::from(kf_resp.drag_delta().x / px_per_ms);
+                if dt.abs() > 0.25 {
+                    let min_t = 0.0;
+                    let max_t = dm_core::clamp_keyframe_local_time_ms(&el_snapshot, f64::INFINITY);
+                    let mut target_local = (local_t + dt).clamp(min_t, max_t);
+                    if ctrl.viewport.snap_enabled && !alt_held_kf {
+                        let snap_tol_ms = f64::from(8.0 / px_per_ms.max(1e-4));
+                        let targets = collect_snap_targets(&ctrl.scene, ctrl.playhead_ms, el_snapshot.id);
+                        let raw_abs = f64::from(el_snapshot.start_time_ms) + target_local;
+                        if let Some(snapped_abs) = find_snap_target(raw_abs, &targets, snap_tol_ms) {
+                            target_local = (snapped_abs - f64::from(el_snapshot.start_time_ms)).clamp(min_t, max_t);
+                            kf_snap_guide_ms = Some(f64::from(el_snapshot.start_time_ms) + target_local);
+                        }
+                    }
+                    let applied_dt = target_local - local_t;
+                    if applied_dt.abs() > 0.01 {
+                        let mut after = el_snapshot.clone();
+                        move_effect_keyframe(&mut after, inst_id, &param_name, kf_idx, applied_dt);
+                        pending_commit = Some(("Move Effect Keyframe", el_snapshot.clone(), after));
+                    }
                 }
             }
         }
@@ -1168,7 +1316,7 @@ pub fn show_timeline(ctrl: &mut EditorController, ui: &mut egui::Ui) {
     }
 
     // Active anchor-based trim / move drag session with magnetic snapping & dynamic duration extend
-    let mut active_snap_ms: Option<f64> = None;
+    let mut active_snap_ms: Option<f64> = kf_snap_guide_ms;
     if let Some(drag) = ctrl.timeline_drag.clone() {
         let (ptr_pos, ptr_down, alt_held) = ui.input(|i| {
             (
@@ -2202,6 +2350,99 @@ fn collect_keyframe_refs(el: &SceneElement) -> Vec<(AnimProp, usize, f64)> {
         }
     }
     out
+}
+
+fn collect_effect_keyframe_refs(el: &SceneElement) -> Vec<(u64, String, usize, f64)> {
+    let mut out = Vec::new();
+    for fx in &el.effects {
+        for (name, val) in &fx.params {
+            match val {
+                dm_core::EffectParamValue::Float(k) => {
+                    for (i, kf) in k.keyframes.iter().enumerate() {
+                        out.push((fx.instance_id, name.clone(), i, kf.time_ms));
+                    }
+                }
+                dm_core::EffectParamValue::Color(k) => {
+                    for (i, kf) in k.keyframes.iter().enumerate() {
+                        out.push((fx.instance_id, name.clone(), i, kf.time_ms));
+                    }
+                }
+                dm_core::EffectParamValue::Vec2(k) => {
+                    for (i, kf) in k.keyframes.iter().enumerate() {
+                        out.push((fx.instance_id, name.clone(), i, kf.time_ms));
+                    }
+                }
+                dm_core::EffectParamValue::Vec3(k) => {
+                    for (i, kf) in k.keyframes.iter().enumerate() {
+                        out.push((fx.instance_id, name.clone(), i, kf.time_ms));
+                    }
+                }
+                dm_core::EffectParamValue::Vec4(k) => {
+                    for (i, kf) in k.keyframes.iter().enumerate() {
+                        out.push((fx.instance_id, name.clone(), i, kf.time_ms));
+                    }
+                }
+                dm_core::EffectParamValue::Quat(k) => {
+                    for (i, kf) in k.keyframes.iter().enumerate() {
+                        out.push((fx.instance_id, name.clone(), i, kf.time_ms));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+fn move_effect_keyframe(
+    el: &mut SceneElement,
+    instance_id: u64,
+    param_name: &str,
+    idx: usize,
+    dt: f64,
+) {
+    let min_t = 0.0;
+    let max_t = dm_core::clamp_keyframe_local_time_ms(el, f64::INFINITY);
+    let clamp_t = |t: f64| t.clamp(min_t, max_t);
+    let Some(fx) = el.effects.iter_mut().find(|f| f.instance_id == instance_id) else {
+        return;
+    };
+    let Some(val) = fx.params.get_mut(param_name) else {
+        return;
+    };
+    match val {
+        dm_core::EffectParamValue::Float(k) => {
+            if let Some(kf) = k.keyframes.get_mut(idx) {
+                kf.time_ms = clamp_t(kf.time_ms + dt);
+            }
+        }
+        dm_core::EffectParamValue::Color(k) => {
+            if let Some(kf) = k.keyframes.get_mut(idx) {
+                kf.time_ms = clamp_t(kf.time_ms + dt);
+            }
+        }
+        dm_core::EffectParamValue::Vec2(k) => {
+            if let Some(kf) = k.keyframes.get_mut(idx) {
+                kf.time_ms = clamp_t(kf.time_ms + dt);
+            }
+        }
+        dm_core::EffectParamValue::Vec3(k) => {
+            if let Some(kf) = k.keyframes.get_mut(idx) {
+                kf.time_ms = clamp_t(kf.time_ms + dt);
+            }
+        }
+        dm_core::EffectParamValue::Vec4(k) => {
+            if let Some(kf) = k.keyframes.get_mut(idx) {
+                kf.time_ms = clamp_t(kf.time_ms + dt);
+            }
+        }
+        dm_core::EffectParamValue::Quat(k) => {
+            if let Some(kf) = k.keyframes.get_mut(idx) {
+                kf.time_ms = clamp_t(kf.time_ms + dt);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn collect_snap_targets(scene: &dm_core::Scene, playhead_ms: f64, exclude_id: ElementId) -> Vec<f64> {

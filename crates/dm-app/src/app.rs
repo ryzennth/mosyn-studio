@@ -160,7 +160,11 @@ impl MotionApp {
                 self.ctrl.audio_clock.seek_ms(self.ctrl.playhead_ms);
                 self.ctrl.audio_clock.set_playing(true);
             } else if i.key_pressed(egui::Key::Delete) {
-                if let Some(sk) = self.ctrl.selected_keyframe {
+                if let Some(sk) = self
+                    .ctrl
+                    .selected_keyframe
+                    .filter(|sk| self.ctrl.is_keyframe_context_active(sk.element_id, sk.prop))
+                {
                     delete_selected_keyframe(&mut self.ctrl, sk);
                 } else {
                     self.ctrl.remove_selected_layer();

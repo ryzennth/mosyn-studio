@@ -309,6 +309,7 @@ pub struct EditorController {
     /// Breadcrumb stack for editing nested Group scenes directly (`parent_group_id, parent_scene, parent_selection`).
     pub group_nav_stack: Vec<(ElementId, Scene, Vec<ElementId>)>,
     pub selected_keyframe: Option<SelectedKeyframe>,
+    pub selected_effect_instance: Option<u64>,
     pub active_prop: AnimProp,
     pub inspector_tab: InspectorTab,
     pub transform_subtab: TransformSubTab,
@@ -455,6 +456,7 @@ impl EditorController {
             selection_anchor: None,
             group_nav_stack: Vec::new(),
             selected_keyframe: None,
+            selected_effect_instance: None,
             active_prop: AnimProp::Location,
             inspector_tab: InspectorTab::MoveTransform,
             transform_subtab: TransformSubTab::Move,
@@ -1515,10 +1517,40 @@ impl EditorController {
         }
     }
 
+    pub fn is_keyframe_context_active(&self, el_id: ElementId, prop: AnimProp) -> bool {
+        if !self.is_selected(el_id) {
+            return false;
+        }
+        match self.inspector_tab {
+            InspectorTab::MoveTransform => matches!(
+                prop,
+                AnimProp::Location
+                    | AnimProp::Pivot
+                    | AnimProp::Scale
+                    | AnimProp::Rotation
+                    | AnimProp::Opacity
+                    | AnimProp::Skew
+            ),
+            InspectorTab::Text => matches!(
+                prop,
+                AnimProp::TextSize | AnimProp::TextLineHeight | AnimProp::TextTracking
+            ),
+            InspectorTab::BlendingOpacity => matches!(prop, AnimProp::Opacity),
+            InspectorTab::ColorFill | InspectorTab::BorderShadow | InspectorTab::Effects => false,
+        }
+    }
+
+    pub fn is_effect_keyframe_context_active(&self, el_id: ElementId, instance_id: u64) -> bool {
+        self.is_selected(el_id)
+            && self.inspector_tab == InspectorTab::Effects
+            && self.selected_effect_instance == Some(instance_id)
+    }
+
     pub fn deselect_layer(&mut self) {
         self.selected_elements.clear();
         self.selection_anchor = None;
         self.selected_keyframe = None;
+        self.selected_effect_instance = None;
     }
 
     /// Applies an eyedropper-sampled sRGB color to the requested target and records it in `UndoStack`.
@@ -1826,5 +1858,49 @@ mod tests {
         assert!(ctrl.is_selected(1));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn keyframe_interaction_gates_require_layer_focus_and_matching_context() {
+        let mut ctrl = EditorController::load_or_default();
+        let mut el1 = SceneElement::new(1, "Layer 1", SceneElementType::Text);
+        el1.id = 1;
+        let mut el2 = SceneElement::new(2, "Layer 2", SceneElementType::Shape);
+        el2.id = 2;
+        ctrl.scene.elements = vec![el1, el2];
+        ctrl.deselect_layer();
+
+        // 1. No layer selected -> everything locked
+        assert!(!ctrl.is_keyframe_context_active(1, AnimProp::Location));
+        assert!(!ctrl.is_keyframe_context_active(1, AnimProp::TextSize));
+        assert!(!ctrl.is_effect_keyframe_context_active(1, 10));
+
+        // 2. Select Layer 1, tab MoveTransform -> only transform props unlocked on Layer 1
+        ctrl.select_only(1);
+        ctrl.inspector_tab = InspectorTab::MoveTransform;
+        assert!(ctrl.is_keyframe_context_active(1, AnimProp::Location));
+        assert!(ctrl.is_keyframe_context_active(1, AnimProp::Rotation));
+        assert!(ctrl.is_keyframe_context_active(1, AnimProp::Opacity));
+        assert!(!ctrl.is_keyframe_context_active(1, AnimProp::TextSize));
+        assert!(!ctrl.is_keyframe_context_active(2, AnimProp::Location)); // Layer 2 unselected!
+
+        // 3. Switch to ColorFill -> transform & text keyframes locked
+        ctrl.inspector_tab = InspectorTab::ColorFill;
+        assert!(!ctrl.is_keyframe_context_active(1, AnimProp::Location));
+        assert!(!ctrl.is_keyframe_context_active(1, AnimProp::TextSize));
+
+        // 4. Switch to Text -> only text props unlocked on Layer 1
+        ctrl.inspector_tab = InspectorTab::Text;
+        assert!(ctrl.is_keyframe_context_active(1, AnimProp::TextSize));
+        assert!(ctrl.is_keyframe_context_active(1, AnimProp::TextTracking));
+        assert!(!ctrl.is_keyframe_context_active(1, AnimProp::Location));
+
+        // 5. Switch to Effects -> only focused effect instance on selected layer is unlocked
+        ctrl.inspector_tab = InspectorTab::Effects;
+        ctrl.selected_effect_instance = Some(10);
+        assert!(!ctrl.is_keyframe_context_active(1, AnimProp::Location));
+        assert!(ctrl.is_effect_keyframe_context_active(1, 10));
+        assert!(!ctrl.is_effect_keyframe_context_active(1, 11));
+        assert!(!ctrl.is_effect_keyframe_context_active(2, 10));
     }
 }
