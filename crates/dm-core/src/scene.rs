@@ -638,6 +638,68 @@ impl Scene {
         self.elements.iter_mut().find(|e| e.id == id)
     }
 
+    /// Recursively locates an element by ID inside the root scene or any nested group.
+    pub fn element_deep(&self, id: ElementId) -> Option<&SceneElement> {
+        for el in &self.elements {
+            if el.id == id {
+                return Some(el);
+            }
+            if let Some(sub) = el.nested_scene.as_deref() {
+                if let Some(found) = sub.element_deep(id) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
+    /// Recursively locates a mutable element by ID inside the root scene or any nested group.
+    pub fn element_deep_mut(&mut self, id: ElementId) -> Option<&mut SceneElement> {
+        for el in &mut self.elements {
+            if el.id == id {
+                return Some(el);
+            }
+            if let Some(sub) = el.nested_scene.as_deref_mut() {
+                if let Some(found) = sub.element_deep_mut(id) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
+    /// Returns the ID of the direct root-level element that equals `id` or contains `id`
+    /// inside its nested group hierarchy.
+    pub fn root_element_id_of(&self, id: ElementId) -> Option<ElementId> {
+        for el in &self.elements {
+            if el.id == id {
+                return Some(el.id);
+            }
+            if let Some(sub) = el.nested_scene.as_deref() {
+                if sub.element_deep(id).is_some() {
+                    return Some(el.id);
+                }
+            }
+        }
+        None
+    }
+
+    /// Returns the cumulative project-space start time (ms) of `id`, accounting for
+    /// enclosing group `start_time_ms` offsets.
+    pub fn element_global_start_ms(&self, id: ElementId) -> Option<i32> {
+        for el in &self.elements {
+            if el.id == id {
+                return Some(el.start_time_ms);
+            }
+            if let Some(sub) = el.nested_scene.as_deref() {
+                if let Some(inner) = sub.element_global_start_ms(id) {
+                    return Some(el.start_time_ms.saturating_add(inner));
+                }
+            }
+        }
+        None
+    }
+
     pub fn index_of(&self, id: ElementId) -> Option<usize> {
         self.elements.iter().position(|e| e.id == id)
     }

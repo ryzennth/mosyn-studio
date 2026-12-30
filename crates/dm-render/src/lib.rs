@@ -20,4 +20,7 @@ pub use tessellate::{
     tessellate_drawing, tessellate_live_shape, tessellate_live_shape_scaled,
     tessellate_spline_fill, tessellate_spline_stroke, ALL_LIVE_SHAPES, Mesh2D, Vertex2D,
 };
-pub use text::{bucket_font_px, recommended_atlas_size, FontAtlas};
+pub use text::{
+    bucket_font_px, measure_text_metrics, recommended_atlas_size, FontAtlas, TextBoundsRect,
+    TextMetrics,
+};

@@ -42,7 +42,7 @@ fn mcp_full_lifecycle_create_edit_animate_effect_xml_and_render() {
         json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
     );
     let tools = tools_resp["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 26, "expected 26 MCP tools");
+    assert_eq!(tools.len(), 33, "expected 33 MCP tools (26 original + 7 Stage 1)");
     for expected in [
         "create_project",
         "open_project",
@@ -60,7 +60,11 @@ fn mcp_full_lifecycle_create_edit_animate_effect_xml_and_render() {
         "ungroup_layer",
         "set_transform",
         "set_keyframe",
+        "keyframe_effect_param",
+        "batch_keyframes",
+        "get_keyframes",
         "remove_keyframe",
+        "measure_text",
         "set_text",
         "set_fill_or_blend",
         "list_fonts",
@@ -68,6 +72,9 @@ fn mcp_full_lifecycle_create_edit_animate_effect_xml_and_render() {
         "add_effect",
         "update_effect_param",
         "remove_effect",
+        "undo",
+        "redo",
+        "collect_project_assets",
         "render_preview_frame",
         "export_media",
     ] {
@@ -709,4 +716,380 @@ fn mcp_bugfixes_media_png_mp4_grouped_font_color_late_audio_and_150ms_seq() {
             .count();
         assert_eq!(png_count, 9, "expected exactly 9 PNG frames for 150ms @ 60fps");
     }
+}
+
+#[test]
+fn mcp_stage1_effect_keyframes_batch_undo_measure_text_and_collect_assets() {
+    let dir = TempDir::new().unwrap();
+    let policy = PathPolicy::confined_to(dir.path()).unwrap();
+    let mut server = McpServer::new(policy);
+
+    let proj_dir = dir.path().join("proj");
+    fs::create_dir_all(&proj_dir).unwrap();
+    let bundle_path = proj_dir.join("stage1.dmproj");
+
+    let external_dir = dir.path().join("external");
+    fs::create_dir_all(&external_dir).unwrap();
+    let png_path = external_dir.join("badge.png");
+    {
+        let mut rgba = Vec::with_capacity(32 * 32 * 4);
+        for _ in 0..(32 * 32) {
+            rgba.extend_from_slice(&[255, 80, 40, 255]);
+        }
+        let f = fs::File::create(&png_path).unwrap();
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(f), 32, 32);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().unwrap();
+        w.write_image_data(&rgba).unwrap();
+    }
+
+    // 1. Create project & verify list_effects parameter metadata.
+    let created = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "create_project", "arguments": {
+                "title": "Stage 1 Test", "width": 640, "height": 360, "fps": 30,
+                "duration_ms": 5000, "auto_duration": false,
+                "save_path": bundle_path.display().to_string(),
+                "overwrite": true
+            }}
+        }),
+    );
+    assert_eq!(created["result"]["isError"], false, "create failed: {created}");
+
+    let fx_resp = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "list_effects", "arguments": {} }
+        }),
+    );
+    let fx_json: Value =
+        serde_json::from_str(fx_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let effects = fx_json["effects"].as_array().unwrap();
+    let gauss = effects
+        .iter()
+        .find(|e| e["id"] == "blur_gaussian")
+        .expect("blur_gaussian effect present");
+    let radius_meta = gauss["params"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "radius")
+        .expect("radius param metadata");
+    assert_eq!(radius_meta["min"].as_f64().unwrap(), 0.0);
+    assert_eq!(radius_meta["max"].as_f64().unwrap(), 150.0);
+    assert_eq!(radius_meta["default"].as_f64().unwrap(), 8.0);
+    assert_eq!(radius_meta["animatable"], true);
+    let has_unit_param = effects.iter().any(|e| {
+        e["params"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p.get("unit").and_then(Value::as_str).is_some())
+    });
+    assert!(has_unit_param, "expected at least one effect param with unit metadata");
+
+    // 2. Add a shape layer starting at 1000ms..4000ms with TWO blur_gaussian instances.
+    let shape_resp = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": { "name": "add_layer", "arguments": {
+                "layer_type": "shape", "label": "Card", "start_ms": 1000, "end_ms": 4000
+            }}
+        }),
+    );
+    let shape_json: Value =
+        serde_json::from_str(shape_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let shape_id = shape_json["id"].as_u64().unwrap();
+
+    let fx1_resp = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": { "name": "add_effect", "arguments": {
+                "layer_id": shape_id, "effect_id": "blur_gaussian"
+            }}
+        }),
+    );
+    let fx1_id = serde_json::from_str::<Value>(fx1_resp["result"]["content"][0]["text"].as_str().unwrap())
+        .unwrap()["instance_id"]
+        .as_u64()
+        .unwrap();
+
+    let fx2_resp = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+            "params": { "name": "add_effect", "arguments": {
+                "layer_id": shape_id, "effect_id": "blur_gaussian"
+            }}
+        }),
+    );
+    let fx2_id = serde_json::from_str::<Value>(fx2_resp["result"]["content"][0]["text"].as_str().unwrap())
+        .unwrap()["instance_id"]
+        .as_u64()
+        .unwrap();
+    assert_ne!(fx1_id, fx2_id);
+
+    // Animate instance 1 via keyframe_effect_param, instance 2 via backwards-compat set_keyframe.
+    let kf1 = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 6, "method": "tools/call",
+            "params": { "name": "keyframe_effect_param", "arguments": {
+                "layer_id": shape_id, "instance_id": fx1_id, "param": "radius",
+                "time_ms": 0, "value": 2.0
+            }}
+        }),
+    );
+    assert_eq!(kf1["result"]["isError"], false, "kf1 failed: {kf1}");
+
+    let kf2 = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": { "name": "set_keyframe", "arguments": {
+                "layer_id": shape_id, "instance_id": fx2_id, "param": "radius",
+                "time_ms": 500, "value": 45.0
+            }}
+        }),
+    );
+    assert_eq!(kf2["result"]["isError"], false, "kf2 failed: {kf2}");
+
+    let get_before = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 8, "method": "tools/call",
+            "params": { "name": "get_keyframes", "arguments": { "layer_id": shape_id } }
+        }),
+    );
+    let before_json: Value =
+        serde_json::from_str(get_before["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let fx_list = before_json["layers"][0]["effects"].as_array().unwrap();
+    assert_eq!(fx_list.len(), 2, "both blur instances should have independent keyframes");
+    let inst1_val = fx_list
+        .iter()
+        .find(|e| e["instance_id"].as_u64() == Some(fx1_id))
+        .unwrap()["params"][0]["data"]["keyframes"][0]["value"]
+        .as_f64()
+        .unwrap();
+    let inst2_val = fx_list
+        .iter()
+        .find(|e| e["instance_id"].as_u64() == Some(fx2_id))
+        .unwrap()["params"][0]["data"]["keyframes"][0]["value"]
+        .as_f64()
+        .unwrap();
+    assert!((inst1_val - 2.0).abs() < 1e-4);
+    assert!((inst2_val - 45.0).abs() < 1e-4);
+
+    // 3. Atomic batch_keyframes failure: entry [1] is out-of-range -> reject entire batch!
+    let bad_batch = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+            "params": { "name": "batch_keyframes", "arguments": {
+                "time_space": "project_ms",
+                "keyframes": [
+                    { "layer_id": shape_id, "property": "opacity", "time_ms": 1500, "value": 0.5 },
+                    { "layer_id": shape_id, "property": "opacity", "time_ms": 9999, "value": 1.0 }
+                ]
+            }}
+        }),
+    );
+    assert_eq!(bad_batch["result"]["isError"], true);
+    let err_txt = bad_batch["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        err_txt.contains("keyframes[1]"),
+        "expected failing index keyframes[1], got: {err_txt}"
+    );
+    let after_fail = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 10, "method": "tools/call",
+            "params": { "name": "get_keyframes", "arguments": { "layer_id": shape_id, "property": "opacity" } }
+        }),
+    );
+    let after_fail_json: Value =
+        serde_json::from_str(after_fail["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        after_fail_json["layers"][0]["properties"]["opacity"]["keyframes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0,
+        "failed batch must not mutate scene state"
+    );
+
+    // 4. Valid batch_keyframes (project_ms) + single-step undo & redo!
+    let good_batch = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 11, "method": "tools/call",
+            "params": { "name": "batch_keyframes", "arguments": {
+                "time_space": "project_ms",
+                "keyframes": [
+                    { "layer_id": shape_id, "property": "opacity", "time_ms": 1000, "value": 0.0 },
+                    { "layer_id": shape_id, "property": "opacity", "time_ms": 3000, "value": 1.0 },
+                    { "layer_id": shape_id, "property": format!("effect:{fx1_id}:radius"), "time_ms": 2000, "value": 24.0 }
+                ]
+            }}
+        }),
+    );
+    assert_eq!(good_batch["result"]["isError"], false, "good batch failed: {good_batch}");
+
+    let after_good = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 12, "method": "tools/call",
+            "params": { "name": "get_keyframes", "arguments": { "layer_id": shape_id, "property": "opacity" } }
+        }),
+    );
+    let op_kfs = serde_json::from_str::<Value>(after_good["result"]["content"][0]["text"].as_str().unwrap())
+        .unwrap()["layers"][0]["properties"]["opacity"]["keyframes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(op_kfs.len(), 2);
+    assert!((op_kfs[0]["time_ms"].as_f64().unwrap() - 0.0).abs() < 1e-4);
+    assert!((op_kfs[0]["project_ms"].as_f64().unwrap() - 1000.0).abs() < 1e-4);
+    assert!((op_kfs[1]["time_ms"].as_f64().unwrap() - 2000.0).abs() < 1e-4);
+    assert!((op_kfs[1]["project_ms"].as_f64().unwrap() - 3000.0).abs() < 1e-4);
+
+    // Single undo removes ALL 3 keyframes from the batch at once!
+    let undo_resp = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 13, "method": "tools/call",
+            "params": { "name": "undo", "arguments": {} }
+        }),
+    );
+    assert_eq!(undo_resp["result"]["isError"], false);
+    let after_undo = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 14, "method": "tools/call",
+            "params": { "name": "get_keyframes", "arguments": { "layer_id": shape_id } }
+        }),
+    );
+    let undo_json: Value =
+        serde_json::from_str(after_undo["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(
+        undo_json["layers"][0]["properties"].get("opacity").is_none(),
+        "undo should revert opacity keyframes from batch"
+    );
+    let inst1_kfs_after_undo = undo_json["layers"][0]["effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["instance_id"].as_u64() == Some(fx1_id))
+        .unwrap()["params"][0]["data"]["keyframes"]
+        .as_array()
+        .unwrap();
+    assert_eq!(inst1_kfs_after_undo.len(), 1, "undo should also revert effect kf added in batch");
+
+    // Redo restores all 3 keyframes cleanly.
+    let redo_resp = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 15, "method": "tools/call",
+            "params": { "name": "redo", "arguments": {} }
+        }),
+    );
+    assert_eq!(redo_resp["result"]["isError"], false);
+    let after_redo = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 16, "method": "tools/call",
+            "params": { "name": "get_keyframes", "arguments": { "layer_id": shape_id, "property": "opacity" } }
+        }),
+    );
+    let redo_kfs = serde_json::from_str::<Value>(after_redo["result"]["content"][0]["text"].as_str().unwrap())
+        .unwrap()["layers"][0]["properties"]["opacity"]["keyframes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(redo_kfs.len(), 2, "redo should restore batch keyframes");
+
+    // 5. measure_text: glyph_bounds must be distinct from line_box for uppercase display text.
+    let txt_resp = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 17, "method": "tools/call",
+            "params": { "name": "add_layer", "arguments": {
+                "layer_type": "text", "label": "Headline", "text": "HELLO WORLD"
+            }}
+        }),
+    );
+    let txt_id = serde_json::from_str::<Value>(txt_resp["result"]["content"][0]["text"].as_str().unwrap())
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 18, "method": "tools/call",
+            "params": { "name": "set_text", "arguments": {
+                "layer_id": txt_id, "font_family": "Bebas Neue", "size": 96.0
+            }}
+        }),
+    );
+    let m_resp = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 19, "method": "tools/call",
+            "params": { "name": "measure_text", "arguments": { "layer_id": txt_id } }
+        }),
+    );
+    assert_eq!(m_resp["result"]["isError"], false, "measure_text failed: {m_resp}");
+    let m_json: Value =
+        serde_json::from_str(m_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(m_json["has_content"], true);
+    let lb_h = m_json["line_box"]["height"].as_f64().unwrap();
+    let gb_h = m_json["glyph_bounds"]["height"].as_f64().unwrap();
+    assert!(
+        gb_h > 10.0 && gb_h < lb_h,
+        "expected tight glyph_bounds height ({gb_h}) < line_box height ({lb_h}) for uppercase text"
+    );
+    assert!(m_json["visual_center_offset"].as_array().unwrap().len() == 2);
+    assert!(m_json["baseline_offset"].as_f64().unwrap().is_finite());
+
+    // 6. collect_project_assets bundles external media into <proj_dir>/assets/ with relative path.
+    let media_resp = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 20, "method": "tools/call",
+            "params": { "name": "add_layer", "arguments": {
+                "layer_type": "media", "label": "Badge",
+                "media_path": png_path.display().to_string()
+            }}
+        }),
+    );
+    assert_eq!(media_resp["result"]["isError"], false, "add media failed: {media_resp}");
+
+    let collect_resp = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 21, "method": "tools/call",
+            "params": { "name": "collect_project_assets", "arguments": {} }
+        }),
+    );
+    assert_eq!(collect_resp["result"]["isError"], false, "collect failed: {collect_resp}");
+    let collect_json: Value =
+        serde_json::from_str(collect_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(collect_json["copied_media"].as_u64().unwrap() >= 1);
+    assert!(collect_json["rewritten_refs"].as_u64().unwrap() >= 1);
+    assert!(proj_dir.join("assets").join("badge.png").is_file());
+
+    let reloaded = dm_storage::load_bundle(&bundle_path).unwrap();
+    let badge = reloaded
+        .scene
+        .elements
+        .iter()
+        .find(|e| e.label == "Badge")
+        .unwrap();
+    assert_eq!(badge.fill_media.as_deref(), Some("assets/badge.png"));
 }

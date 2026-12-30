@@ -7,22 +7,22 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dm_core::{
-    AddElementCommand, BatchAddCommand, BatchRemoveCommand, BlendingMode, Color, Easing,
-    EffectCategory, EffectParamValue, EffectRef, ElementId, ElementTag, FillType,
+    AddElementCommand, BatchAddCommand, BatchRemoveCommand, BatchReplaceCommand, BlendingMode,
+    Color, Easing, EffectCategory, EffectParamValue, EffectRef, ElementId, ElementTag, FillType,
     GroupElementsCommand, GroupMode, Keyable, Keyframe, LiveShapeKind, LiveShapeRef, MediaInfo,
-    ReorderElementCommand, Scene, SceneElement, SceneElementType, StyledTextAlign, TextBoxMode,
-    TextCaseTransform, TextVerticalAlign, TypewriterUnit, UndoStack, UngroupElementCommand, Vec2,
-    Vec3, Vec4, Quat,
+    ParamControl, Quat, ReorderElementCommand, Scene, SceneElement, SceneElementType, SliderType,
+    StyledText, StyledTextAlign, TextBoxMode, TextCaseTransform, TextVerticalAlign, TypewriterUnit,
+    UndoStack, UngroupElementCommand, Vec2, Vec3, Vec4,
 };
 use dm_media::{
     collect_scene_audio_clips, preflight_ffmpeg, probe_media, start_export, ExportContainer,
     ExportEffectAsset, ExportSettings, SceneMediaLoader,
 };
-use dm_render::OffscreenRenderer;
+use dm_render::{measure_text_metrics, OffscreenRenderer};
 use dm_storage::{
-    collect_bundled_fonts, export_scene_to_xml, import_scene_from_xml, load_bundle,
-    load_xml_template, restore_bundled_fonts, save_bundle, save_xml_template, AppPaths,
-    EffectRegistry, FontManager,
+    collect_assets_into_dir, collect_bundled_fonts, export_scene_to_xml, import_scene_from_xml,
+    load_bundle, load_xml_template, restore_bundled_fonts, save_bundle, save_xml_template,
+    AppPaths, EffectRegistry, FontManager, BUNDLED_FONTS_PREFIX,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -193,12 +193,16 @@ impl McpServer {
                 | "ungroup_layer"
                 | "set_transform"
                 | "set_keyframe"
+                | "keyframe_effect_param"
+                | "batch_keyframes"
                 | "remove_keyframe"
                 | "set_text"
                 | "set_fill_or_blend"
                 | "add_effect"
                 | "update_effect_param"
                 | "remove_effect"
+                | "undo"
+                | "redo"
         );
 
         let mut result = match name {
@@ -222,7 +226,11 @@ impl McpServer {
             // Animation & Style
             "set_transform" => self.tool_set_transform(args),
             "set_keyframe" => self.tool_set_keyframe(args),
+            "keyframe_effect_param" => self.tool_keyframe_effect_param(args),
+            "batch_keyframes" => self.tool_batch_keyframes(args),
+            "get_keyframes" => self.tool_get_keyframes(args),
             "remove_keyframe" => self.tool_remove_keyframe(args),
+            "measure_text" => self.tool_measure_text(args),
             "set_text" => self.tool_set_text(args),
             "set_fill_or_blend" => self.tool_set_fill_or_blend(args),
             "list_fonts" => self.tool_list_fonts(args),
@@ -231,6 +239,10 @@ impl McpServer {
             "add_effect" => self.tool_add_effect(args),
             "update_effect_param" => self.tool_update_effect_param(args),
             "remove_effect" => self.tool_remove_effect(args),
+            // History & Portable Assets
+            "undo" => self.tool_undo(args),
+            "redo" => self.tool_redo(args),
+            "collect_project_assets" => self.tool_collect_project_assets(args),
             // Render & Export
             "render_preview_frame" => self.tool_render_preview_frame(args),
             "export_media" => self.tool_export_media(args),
@@ -393,6 +405,8 @@ impl McpServer {
                     .unwrap_or(Value::Null),
             );
             obj.insert("dirty".to_string(), Value::Bool(self.undo.is_dirty()));
+            obj.insert("can_undo".to_string(), Value::Bool(self.undo.can_undo()));
+            obj.insert("can_redo".to_string(), Value::Bool(self.undo.can_redo()));
             obj.insert("auto_save".to_string(), Value::Bool(self.auto_save));
         }
         Ok(info)
@@ -554,6 +568,9 @@ impl McpServer {
         let layer_id = req_u64(args, "layer_id")?;
         let scene = self.scene.as_mut().ok_or(McpError::NoProjectLoaded)?;
 
+        let (root_id, before_root) = snapshot_root_of(scene, layer_id)?;
+        let mut after_root = before_root.clone();
+
         if let Some(parent_val) = args.get("parent_id") {
             let new_parent = if parent_val.is_null() {
                 None
@@ -564,11 +581,22 @@ impl McpServer {
                         .ok_or_else(|| bad_arg("parent_id", "must be integer or null"))?,
                 )
             };
-            scene.set_parent(layer_id, new_parent)?;
+            // Validate parenting on root scene before committing snapshot.
+            if root_id == layer_id {
+                scene.set_parent(layer_id, new_parent)?;
+                let fresh = scene
+                    .element(root_id)
+                    .ok_or(McpError::LayerNotFound(root_id))?
+                    .clone();
+                after_root.parent = fresh.parent;
+                // Restore original temporarily so BatchReplaceCommand tracks the exact transition.
+                if let Some(orig) = scene.element_mut(root_id) {
+                    orig.parent = before_root.parent;
+                }
+            }
         }
 
-        let el = scene
-            .element_mut(layer_id)
+        let el = find_in_root_mut(&mut after_root, layer_id)
             .ok_or(McpError::LayerNotFound(layer_id))?;
         if let Some(lbl) = opt_str(args, "label") {
             el.label = lbl.to_string();
@@ -580,7 +608,12 @@ impl McpServer {
             el.start_time_ms = st.clamp(0, 86_400_000) as i32;
         }
         if let Some(en) = opt_i64(args, "end_ms") {
-            el.end_time_ms = en.clamp(i64::from(el.start_time_ms + 100), 86_400_000) as i32;
+            let min_end = if scene.auto_duration {
+                el.start_time_ms + 100
+            } else {
+                el.start_time_ms + 1
+            };
+            el.end_time_ms = en.clamp(i64::from(min_end), 86_400_000) as i32;
         }
         if let Some(im) = opt_i64(args, "in_ms") {
             el.in_time_ms = im.clamp(0, 86_400_000) as i32;
@@ -595,6 +628,13 @@ impl McpServer {
             el.tag = parse_enum::<ElementTag>(tag_s, "tag")?;
         }
         let summary = layer_summary_json(0, el, false);
+        self.undo.execute(
+            scene,
+            Box::new(BatchReplaceCommand::new(
+                "Update Layer",
+                vec![(before_root, after_root)],
+            )),
+        )?;
         scene.recompute_duration_to_fit_layers();
         Ok(summary)
     }
@@ -681,8 +721,9 @@ impl McpServer {
     fn tool_set_transform(&mut self, args: &Value) -> Result<Value, McpError> {
         let layer_id = req_u64(args, "layer_id")?;
         let scene = self.scene.as_mut().ok_or(McpError::NoProjectLoaded)?;
-        let el = scene
-            .element_mut(layer_id)
+        let (_, before_root) = snapshot_root_of(scene, layer_id)?;
+        let mut after_root = before_root.clone();
+        let el = find_in_root_mut(&mut after_root, layer_id)
             .ok_or(McpError::LayerNotFound(layer_id))?;
 
         if let Some(v) = args.get("location") {
@@ -709,15 +750,24 @@ impl McpServer {
         if let Some(v) = args.get("skew") {
             el.transform.skew.value = parse_vec2(v, "skew")?;
         }
+        let evaluated = el.transform.evaluate(0.0);
+        self.undo.execute(
+            scene,
+            Box::new(BatchReplaceCommand::new(
+                "Set Transform",
+                vec![(before_root, after_root)],
+            )),
+        )?;
         Ok(json!({
             "layer_id": layer_id,
-            "transform": el.transform.evaluate(0.0)
+            "transform": evaluated
         }))
     }
 
     fn tool_set_keyframe(&mut self, args: &Value) -> Result<Value, McpError> {
         let layer_id = req_u64(args, "layer_id")?;
-        let prop = req_str(args, "property")?;
+        let target = parse_keyframe_target(args)?;
+        let time_space = parse_time_space_opt(args.get("time_space"))?;
         let time_ms = req_f64(args, "time_ms")?;
         if !time_ms.is_finite() {
             return Err(bad_arg("time_ms", "must be finite"));
@@ -727,128 +777,425 @@ impl McpServer {
             .ok_or_else(|| bad_arg("value", "missing required field"))?;
         let easing = parse_easing_opt(args.get("easing"))?;
 
-        let scene = self.scene.as_mut().ok_or(McpError::NoProjectLoaded)?;
-        let el = scene
-            .element_mut(layer_id)
-            .ok_or(McpError::LayerNotFound(layer_id))?;
+        self.apply_single_keyframe(layer_id, &target, time_ms, time_space, val, easing)
+    }
 
-        match prop {
-            "location" => el
-                .transform
-                .location
-                .set_keyframe(Keyframe::new(parse_vec3(val, "value")?, time_ms).with_easing(easing), 0.5)?,
-            "pivot" => el
-                .transform
-                .pivot
-                .set_keyframe(Keyframe::new(parse_vec2(val, "value")?, time_ms).with_easing(easing), 0.5)?,
-            "scale" => el
-                .transform
-                .scale
-                .set_keyframe(Keyframe::new(parse_vec2(val, "value")?, time_ms).with_easing(easing), 0.5)?,
-            "orientation" => el
-                .transform
-                .orientation
-                .set_keyframe(Keyframe::new(parse_f32_val(val, "value")?, time_ms).with_easing(easing), 0.5)?,
-            "size" => el
-                .transform
-                .size
-                .set_keyframe(Keyframe::new(parse_f32_val(val, "value")?, time_ms).with_easing(easing), 0.5)?,
-            "rotation" => el
-                .transform
-                .rotation
-                .set_keyframe(Keyframe::new(parse_f32_val(val, "value")?, time_ms).with_easing(easing), 0.5)?,
-            "opacity" => el
-                .transform
-                .opacity
-                .set_keyframe(Keyframe::new(parse_f32_val(val, "value")?.clamp(0.0, 1.0), time_ms).with_easing(easing), 0.5)?,
-            "skew" => el
-                .transform
-                .skew
-                .set_keyframe(Keyframe::new(parse_vec2(val, "value")?, time_ms).with_easing(easing), 0.5)?,
-            "fill_color" => el
-                .fill_color
-                .set_keyframe(Keyframe::new(parse_color_val(val)?, time_ms).with_easing(easing), 0.5)?,
-            "text_size" | "text_color" | "text_line_height" | "text_tracking"
-            | "typewriter_start" | "typewriter_end" => {
-                let txt = el
-                    .text
-                    .as_mut()
-                    .ok_or_else(|| bad_arg("property", "layer is not a text layer"))?;
-                match prop {
-                    "text_size" => txt
-                        .size
-                        .set_keyframe(Keyframe::new(parse_f32_val(val, "value")?, time_ms).with_easing(easing), 0.5)?,
-                    "text_color" => txt
-                        .color
-                        .set_keyframe(Keyframe::new(parse_color_val(val)?, time_ms).with_easing(easing), 0.5)?,
-                    "text_line_height" => txt
-                        .line_height
-                        .set_keyframe(Keyframe::new(parse_f32_val(val, "value")?, time_ms).with_easing(easing), 0.5)?,
-                    "text_tracking" => txt
-                        .tracking
-                        .set_keyframe(Keyframe::new(parse_f32_val(val, "value")?, time_ms).with_easing(easing), 0.5)?,
-                    "typewriter_start" => txt
-                        .typewriter_start
-                        .set_keyframe(Keyframe::new(parse_f32_val(val, "value")?, time_ms).with_easing(easing), 0.5)?,
-                    "typewriter_end" => txt
-                        .typewriter_end
-                        .set_keyframe(Keyframe::new(parse_f32_val(val, "value")?, time_ms).with_easing(easing), 0.5)?,
-                    _ => {}
+    fn tool_keyframe_effect_param(&mut self, args: &Value) -> Result<Value, McpError> {
+        let layer_id = req_u64(args, "layer_id")?;
+        let instance_id = req_u64(args, "instance_id")?;
+        let param = req_str(args, "param")?.to_string();
+        if param.trim().is_empty() {
+            return Err(bad_arg("param", "must be a non-empty parameter name"));
+        }
+        let target = KeyframeTarget::EffectParam { instance_id, param };
+        let time_space = parse_time_space_opt(args.get("time_space"))?;
+        let time_ms = req_f64(args, "time_ms")?;
+        if !time_ms.is_finite() {
+            return Err(bad_arg("time_ms", "must be finite"));
+        }
+        let val = args
+            .get("value")
+            .ok_or_else(|| bad_arg("value", "missing required field"))?;
+        let easing = parse_easing_opt(args.get("easing"))?;
+
+        self.apply_single_keyframe(layer_id, &target, time_ms, time_space, val, easing)
+    }
+
+    fn apply_single_keyframe(
+        &mut self,
+        layer_id: ElementId,
+        target: &KeyframeTarget,
+        time_ms: f64,
+        time_space: TimeSpace,
+        val: &Value,
+        easing: Easing,
+    ) -> Result<Value, McpError> {
+        let scene = self.scene.as_mut().ok_or(McpError::NoProjectLoaded)?;
+        let global_start = scene
+            .element_global_start_ms(layer_id)
+            .ok_or(McpError::LayerNotFound(layer_id))?;
+        let el_ref = scene
+            .element_deep(layer_id)
+            .ok_or(McpError::LayerNotFound(layer_id))?;
+        let local_t = resolve_local_time(el_ref, global_start, time_ms, time_space, false)?;
+        let parsed_val = validate_keyframe_value(el_ref, target, val, true)?;
+
+        let (_, before_root) = snapshot_root_of(scene, layer_id)?;
+        let mut after_root = before_root.clone();
+        let el_mut = find_in_root_mut(&mut after_root, layer_id)
+            .ok_or(McpError::LayerNotFound(layer_id))?;
+        apply_validated_keyframe(el_mut, target, local_t, easing, &parsed_val)?;
+
+        self.undo.execute(
+            scene,
+            Box::new(BatchReplaceCommand::new(
+                "Set Keyframe",
+                vec![(before_root, after_root)],
+            )),
+        )?;
+
+        let mut resp = json!({
+            "layer_id": layer_id,
+            "time_ms": local_t,
+            "project_ms": local_t + f64::from(global_start),
+            "time_space": time_space.as_str()
+        });
+        if let Some(map) = resp.as_object_mut() {
+            match target {
+                KeyframeTarget::Property(p) => {
+                    map.insert("property".to_string(), json!(p));
                 }
+                KeyframeTarget::EffectParam { instance_id, param } => {
+                    map.insert("property".to_string(), json!(format!("effect:{instance_id}:{param}")));
+                    map.insert("instance_id".to_string(), json!(instance_id));
+                    map.insert("param".to_string(), json!(param));
+                }
+                KeyframeTarget::EffectInstanceOnly(_) => {}
             }
-            other => return Err(bad_arg("property", format!("unknown property '{other}'"))),
+        }
+        Ok(resp)
+    }
+
+    fn tool_batch_keyframes(&mut self, args: &Value) -> Result<Value, McpError> {
+        let time_space_raw = req_str(args, "time_space")?;
+        let time_space = parse_time_space_str(time_space_raw)?;
+        let entries = args
+            .get("keyframes")
+            .and_then(Value::as_array)
+            .ok_or_else(|| bad_arg("keyframes", "missing required array"))?;
+        if entries.is_empty() {
+            return Err(bad_arg("keyframes", "array must not be empty"));
         }
 
-        Ok(json!({ "layer_id": layer_id, "property": prop, "time_ms": time_ms }))
+        let scene = self.scene.as_mut().ok_or(McpError::NoProjectLoaded)?;
+
+        // Phase 1: atomic validation of every entry before touching scene state.
+        let mut validated_entries = Vec::with_capacity(entries.len());
+        let mut touched_roots: Vec<ElementId> = Vec::new();
+
+        for (idx, entry) in entries.iter().enumerate() {
+            let err_field = format!("keyframes[{idx}]");
+            let obj = entry
+                .as_object()
+                .ok_or_else(|| bad_arg(&err_field, "expected object"))?;
+            let _ = obj;
+
+            let layer_id = entry
+                .get("layer_id")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| bad_arg(&err_field, "missing required non-negative integer 'layer_id'"))?;
+            let target = parse_keyframe_target(entry)
+                .map_err(|e| bad_arg(&err_field, e.to_string()))?;
+            let raw_t = entry
+                .get("time_ms")
+                .and_then(Value::as_f64)
+                .ok_or_else(|| bad_arg(&err_field, "missing required finite number 'time_ms'"))?;
+            let val = entry
+                .get("value")
+                .ok_or_else(|| bad_arg(&err_field, "missing required field 'value'"))?;
+            let easing = parse_easing_opt(entry.get("easing"))
+                .map_err(|e| bad_arg(&err_field, e.to_string()))?;
+
+            let el_ref = scene
+                .element_deep(layer_id)
+                .ok_or_else(|| bad_arg(&err_field, format!("layer not found: {layer_id}")))?;
+            let global_start = scene
+                .element_global_start_ms(layer_id)
+                .ok_or_else(|| bad_arg(&err_field, format!("layer not found: {layer_id}")))?;
+            let root_id = scene
+                .root_element_id_of(layer_id)
+                .ok_or_else(|| bad_arg(&err_field, format!("layer not found: {layer_id}")))?;
+            let local_t = resolve_local_time(el_ref, global_start, raw_t, time_space, true)
+                .map_err(|e| bad_arg(&err_field, e.to_string()))?;
+            let parsed_val = validate_keyframe_value(el_ref, &target, val, false)
+                .map_err(|e| bad_arg(&err_field, e.to_string()))?;
+
+            if !touched_roots.contains(&root_id) {
+                touched_roots.push(root_id);
+            }
+            validated_entries.push((root_id, layer_id, target, local_t, easing, parsed_val));
+        }
+
+        // Phase 2: clone before/after snapshots for every touched root and apply atomically.
+        let mut root_snapshots: BTreeMap<ElementId, (SceneElement, SceneElement)> = BTreeMap::new();
+        for root_id in &touched_roots {
+            let orig = scene
+                .element(*root_id)
+                .ok_or(McpError::LayerNotFound(*root_id))?
+                .clone();
+            root_snapshots.insert(*root_id, (orig.clone(), orig));
+        }
+
+        let mut layers_touched: Vec<ElementId> = Vec::new();
+        for (root_id, layer_id, target, local_t, easing, parsed_val) in validated_entries {
+            if !layers_touched.contains(&layer_id) {
+                layers_touched.push(layer_id);
+            }
+            let Some((_, after_root)) = root_snapshots.get_mut(&root_id) else {
+                return Err(McpError::LayerNotFound(root_id));
+            };
+            let el_mut = find_in_root_mut(after_root, layer_id)
+                .ok_or(McpError::LayerNotFound(layer_id))?;
+            apply_validated_keyframe(el_mut, &target, local_t, easing, &parsed_val)?;
+        }
+
+        let applied_count = entries.len();
+        let edits: Vec<(SceneElement, SceneElement)> = root_snapshots.into_values().collect();
+        self.undo
+            .execute(scene, Box::new(BatchReplaceCommand::new("Batch Keyframes", edits)))?;
+
+        Ok(json!({
+            "time_space": time_space.as_str(),
+            "applied_count": applied_count,
+            "layers_touched": layers_touched,
+            "can_undo": self.undo.can_undo(),
+            "can_redo": self.undo.can_redo()
+        }))
+    }
+
+    fn tool_get_keyframes(&self, args: &Value) -> Result<Value, McpError> {
+        let scene = self.scene.as_ref().ok_or(McpError::NoProjectLoaded)?;
+        let layer_filter = opt_u64(args, "layer_id");
+        let prop_filter = opt_str(args, "property");
+        let inst_filter = opt_u64(args, "instance_id");
+        let param_filter = opt_str(args, "param");
+
+        let parsed_filter = if inst_filter.is_some() || param_filter.is_some() || prop_filter.is_some() {
+            match (prop_filter, inst_filter, param_filter) {
+                (Some(p), None, None) if p.starts_with("effect:") => {
+                    Some(parse_effect_property_str(p)?)
+                }
+                (Some(p), None, None) => Some(KeyframeTarget::Property(p.to_string())),
+                (_, Some(iid), Some(pm)) => Some(KeyframeTarget::EffectParam {
+                    instance_id: iid,
+                    param: pm.to_string(),
+                }),
+                (_, Some(iid), None) => Some(KeyframeTarget::EffectInstanceOnly(iid)),
+                (_, None, Some(_)) => {
+                    return Err(bad_arg("instance_id", "required when filtering by 'param'"));
+                }
+                (None, None, None) => None,
+            }
+        } else {
+            None
+        };
+
+        let mut layers_out = Vec::new();
+        collect_keyframes_recursive(
+            scene,
+            0,
+            layer_filter,
+            parsed_filter.as_ref(),
+            &mut layers_out,
+        );
+
+        if let Some(target_id) = layer_filter {
+            if layers_out.is_empty() {
+                return Err(McpError::LayerNotFound(target_id));
+            }
+        }
+
+        Ok(json!({
+            "layer_count": layers_out.len(),
+            "layers": layers_out
+        }))
     }
 
     fn tool_remove_keyframe(&mut self, args: &Value) -> Result<Value, McpError> {
         let layer_id = req_u64(args, "layer_id")?;
-        let prop = req_str(args, "property")?;
+        let target = parse_keyframe_target(args)?;
+        let time_space = parse_time_space_opt(args.get("time_space"))?;
         let index_opt = opt_u64(args, "index").map(|i| i as usize);
         let time_opt = opt_f64(args, "time_ms");
 
         let scene = self.scene.as_mut().ok_or(McpError::NoProjectLoaded)?;
-        let el = scene
-            .element_mut(layer_id)
+        let global_start = scene
+            .element_global_start_ms(layer_id)
+            .ok_or(McpError::LayerNotFound(layer_id))?;
+        let local_time_opt = match time_opt {
+            Some(t) => {
+                if !t.is_finite() {
+                    return Err(bad_arg("time_ms", "must be finite"));
+                }
+                Some(match time_space {
+                    TimeSpace::LocalMs => t,
+                    TimeSpace::ProjectMs => t - f64::from(global_start),
+                })
+            }
+            None => None,
+        };
+
+        let (_, before_root) = snapshot_root_of(scene, layer_id)?;
+        let mut after_root = before_root.clone();
+        let el = find_in_root_mut(&mut after_root, layer_id)
             .ok_or(McpError::LayerNotFound(layer_id))?;
 
-        let removed = match prop {
-            "location" => remove_kf(&mut el.transform.location, index_opt, time_opt)?,
-            "pivot" => remove_kf(&mut el.transform.pivot, index_opt, time_opt)?,
-            "scale" => remove_kf(&mut el.transform.scale, index_opt, time_opt)?,
-            "orientation" => remove_kf(&mut el.transform.orientation, index_opt, time_opt)?,
-            "size" => remove_kf(&mut el.transform.size, index_opt, time_opt)?,
-            "rotation" => remove_kf(&mut el.transform.rotation, index_opt, time_opt)?,
-            "opacity" => remove_kf(&mut el.transform.opacity, index_opt, time_opt)?,
-            "skew" => remove_kf(&mut el.transform.skew, index_opt, time_opt)?,
-            "fill_color" => remove_kf(&mut el.fill_color, index_opt, time_opt)?,
-            "text_size" | "text_color" | "text_line_height" | "text_tracking"
-            | "typewriter_start" | "typewriter_end" => {
-                let txt = el
-                    .text
-                    .as_mut()
-                    .ok_or_else(|| bad_arg("property", "layer is not a text layer"))?;
-                match prop {
-                    "text_size" => remove_kf(&mut txt.size, index_opt, time_opt)?,
-                    "text_color" => remove_kf(&mut txt.color, index_opt, time_opt)?,
-                    "text_line_height" => remove_kf(&mut txt.line_height, index_opt, time_opt)?,
-                    "text_tracking" => remove_kf(&mut txt.tracking, index_opt, time_opt)?,
-                    "typewriter_start" => remove_kf(&mut txt.typewriter_start, index_opt, time_opt)?,
-                    "typewriter_end" => remove_kf(&mut txt.typewriter_end, index_opt, time_opt)?,
-                    _ => false,
+        let removed = match &target {
+            KeyframeTarget::Property(prop) => match prop.as_str() {
+                "location" => remove_kf(&mut el.transform.location, index_opt, local_time_opt)?,
+                "pivot" => remove_kf(&mut el.transform.pivot, index_opt, local_time_opt)?,
+                "scale" => remove_kf(&mut el.transform.scale, index_opt, local_time_opt)?,
+                "orientation" => remove_kf(&mut el.transform.orientation, index_opt, local_time_opt)?,
+                "size" => remove_kf(&mut el.transform.size, index_opt, local_time_opt)?,
+                "rotation" => remove_kf(&mut el.transform.rotation, index_opt, local_time_opt)?,
+                "opacity" => remove_kf(&mut el.transform.opacity, index_opt, local_time_opt)?,
+                "skew" => remove_kf(&mut el.transform.skew, index_opt, local_time_opt)?,
+                "fill_color" => remove_kf(&mut el.fill_color, index_opt, local_time_opt)?,
+                "text_size" | "text_color" | "text_line_height" | "text_tracking"
+                | "typewriter_start" | "typewriter_end" => {
+                    let txt = el
+                        .text
+                        .as_mut()
+                        .ok_or_else(|| bad_arg("property", "layer is not a text layer"))?;
+                    match prop.as_str() {
+                        "text_size" => remove_kf(&mut txt.size, index_opt, local_time_opt)?,
+                        "text_color" => remove_kf(&mut txt.color, index_opt, local_time_opt)?,
+                        "text_line_height" => remove_kf(&mut txt.line_height, index_opt, local_time_opt)?,
+                        "text_tracking" => remove_kf(&mut txt.tracking, index_opt, local_time_opt)?,
+                        "typewriter_start" => remove_kf(&mut txt.typewriter_start, index_opt, local_time_opt)?,
+                        "typewriter_end" => remove_kf(&mut txt.typewriter_end, index_opt, local_time_opt)?,
+                        _ => false,
+                    }
+                }
+                other => return Err(bad_arg("property", format!("unknown property '{other}'"))),
+            },
+            KeyframeTarget::EffectParam { instance_id, param } => {
+                let fx = el
+                    .effects
+                    .iter_mut()
+                    .find(|e| e.instance_id == *instance_id)
+                    .ok_or(McpError::EffectInstanceNotFound(*instance_id, layer_id))?;
+                let slot = fx.params.get_mut(param).ok_or_else(|| {
+                    bad_arg(
+                        "param",
+                        format!("param '{param}' not found on effect '{}'", fx.effect_id),
+                    )
+                })?;
+                match slot {
+                    EffectParamValue::Float(k) => remove_kf(k, index_opt, local_time_opt)?,
+                    EffectParamValue::Color(k) => remove_kf(k, index_opt, local_time_opt)?,
+                    EffectParamValue::Vec2(k) => remove_kf(k, index_opt, local_time_opt)?,
+                    EffectParamValue::Vec3(k) => remove_kf(k, index_opt, local_time_opt)?,
+                    EffectParamValue::Vec4(k) => remove_kf(k, index_opt, local_time_opt)?,
+                    EffectParamValue::Quat(k) => remove_kf(k, index_opt, local_time_opt)?,
+                    _ => {
+                        return Err(bad_arg(
+                            "param",
+                            format!("param '{param}' is not animatable"),
+                        ))
+                    }
                 }
             }
-            other => return Err(bad_arg("property", format!("unknown property '{other}'"))),
+            KeyframeTarget::EffectInstanceOnly(_) => {
+                return Err(bad_arg("param", "missing required parameter name"));
+            }
         };
-        Ok(json!({ "layer_id": layer_id, "property": prop, "removed": removed }))
+
+        if removed {
+            self.undo.execute(
+                scene,
+                Box::new(BatchReplaceCommand::new(
+                    "Remove Keyframe",
+                    vec![(before_root, after_root)],
+                )),
+            )?;
+        }
+
+        let mut resp = json!({ "layer_id": layer_id, "removed": removed });
+        if let Some(map) = resp.as_object_mut() {
+            match target {
+                KeyframeTarget::Property(p) => {
+                    map.insert("property".to_string(), json!(p));
+                }
+                KeyframeTarget::EffectParam { instance_id, param } => {
+                    map.insert("property".to_string(), json!(format!("effect:{instance_id}:{param}")));
+                    map.insert("instance_id".to_string(), json!(instance_id));
+                    map.insert("param".to_string(), json!(param));
+                }
+                KeyframeTarget::EffectInstanceOnly(_) => {}
+            }
+        }
+        Ok(resp)
+    }
+
+    fn tool_measure_text(&self, args: &Value) -> Result<Value, McpError> {
+        let local_t = opt_f64(args, "time_ms").unwrap_or(0.0);
+        if !local_t.is_finite() {
+            return Err(bad_arg("time_ms", "must be finite"));
+        }
+
+        let mut styled = if let Some(layer_id) = opt_u64(args, "layer_id") {
+            let scene = self.scene.as_ref().ok_or(McpError::NoProjectLoaded)?;
+            let el = scene
+                .element_deep(layer_id)
+                .ok_or(McpError::LayerNotFound(layer_id))?;
+            el.text
+                .clone()
+                .ok_or_else(|| bad_arg("layer_id", format!("layer {layer_id} is not a text layer")))?
+        } else {
+            let mut s = StyledText::default();
+            s.content = req_str(args, "text")?.to_string();
+            s
+        };
+
+        if let Some(t) = opt_str(args, "text") {
+            styled.content = t.to_string();
+        }
+        if let Some(fam) = opt_str(args, "font_family") {
+            styled.font_family = fam.to_string();
+        }
+        if let Some(st) = opt_str(args, "font_style") {
+            styled.font_style = st.to_string();
+        }
+        if let Some(sz) = opt_f64(args, "size") {
+            styled.size.value = finite_f32(sz, "size")?.max(1.0);
+        }
+
+        let (font_bytes, resolved_family, resolved_style, used_fallback) =
+            resolve_font_bytes_for_measure(
+                &styled.font_family,
+                &styled.font_style,
+                &self.font_manager,
+                &self.assets,
+            )?;
+
+        let metrics = measure_text_metrics(&font_bytes, &styled, local_t)?;
+        Ok(json!({
+            "layer_id": opt_u64(args, "layer_id"),
+            "text": styled.effective_text(local_t),
+            "font_family": resolved_family,
+            "font_style": resolved_style,
+            "font_fallback": used_fallback,
+            "font_size": metrics.font_size,
+            "line_count": metrics.line_count,
+            "has_content": metrics.has_content,
+            "ascent": metrics.ascent,
+            "descent": metrics.descent,
+            "line_gap": metrics.line_gap,
+            "line_box": {
+                "x": metrics.line_box.x,
+                "y": metrics.line_box.y,
+                "width": metrics.line_box.width,
+                "height": metrics.line_box.height
+            },
+            "glyph_bounds": {
+                "x": metrics.glyph_bounds.x,
+                "y": metrics.glyph_bounds.y,
+                "width": metrics.glyph_bounds.width,
+                "height": metrics.glyph_bounds.height
+            },
+            "baseline_offset": metrics.baseline_offset,
+            "visual_center_offset": metrics.visual_center_offset,
+            "line_box_center_offset": metrics.line_box_center_offset
+        }))
     }
 
     fn tool_set_text(&mut self, args: &Value) -> Result<Value, McpError> {
         let layer_id = req_u64(args, "layer_id")?;
         let scene = self.scene.as_mut().ok_or(McpError::NoProjectLoaded)?;
-        let el = scene
-            .element_mut(layer_id)
+        let (_, before_root) = snapshot_root_of(scene, layer_id)?;
+        let mut after_root = before_root.clone();
+        let el = find_in_root_mut(&mut after_root, layer_id)
             .ok_or(McpError::LayerNotFound(layer_id))?;
         let txt = el
             .text
@@ -914,20 +1261,29 @@ impl McpServer {
             txt.typewriter_unit = parse_enum::<TypewriterUnit>(s, "typewriter_unit")?;
         }
 
-        Ok(json!({
+        let resp = json!({
             "layer_id": layer_id,
             "content": txt.content,
             "font_family": txt.font_family,
             "font_style": txt.font_style,
             "size": txt.size.value
-        }))
+        });
+        self.undo.execute(
+            scene,
+            Box::new(BatchReplaceCommand::new(
+                "Set Text",
+                vec![(before_root, after_root)],
+            )),
+        )?;
+        Ok(resp)
     }
 
     fn tool_set_fill_or_blend(&mut self, args: &Value) -> Result<Value, McpError> {
         let layer_id = req_u64(args, "layer_id")?;
         let scene = self.scene.as_mut().ok_or(McpError::NoProjectLoaded)?;
-        let el = scene
-            .element_mut(layer_id)
+        let (_, before_root) = snapshot_root_of(scene, layer_id)?;
+        let mut after_root = before_root.clone();
+        let el = find_in_root_mut(&mut after_root, layer_id)
             .ok_or(McpError::LayerNotFound(layer_id))?;
 
         if let Some(s) = opt_str(args, "fill_type") {
@@ -949,13 +1305,21 @@ impl McpServer {
         if let Some(cm) = opt_bool(args, "clipping_mask") {
             el.clipping_mask = cm;
         }
-        Ok(json!({
+        let resp = json!({
             "layer_id": layer_id,
             "fill_type": el.fill_type,
             "fill_color": el.fill_color.value.to_hex(),
             "blending_mode": el.blending_mode,
             "clipping_mask": el.clipping_mask
-        }))
+        });
+        self.undo.execute(
+            scene,
+            Box::new(BatchReplaceCommand::new(
+                "Set Fill or Blend",
+                vec![(before_root, after_root)],
+            )),
+        )?;
+        Ok(resp)
     }
 
     fn tool_list_fonts(&self, args: &Value) -> Result<Value, McpError> {
@@ -999,11 +1363,23 @@ impl McpServer {
                     .params
                     .iter()
                     .map(|p| {
-                        json!({
+                        let (min_v, max_v, unit_opt) = param_control_meta(&p.control);
+                        let mut obj = json!({
                             "id": p.id,
+                            "name": p.id,
                             "label": p.label,
-                            "data_type": p.data_type
-                        })
+                            "data_type": p.data_type,
+                            "min": min_v,
+                            "max": max_v,
+                            "default": effect_param_default_json(&p.default_value),
+                            "animatable": p.data_type.is_keyable()
+                        });
+                        if let Some(unit) = unit_opt {
+                            if let Some(map) = obj.as_object_mut() {
+                                map.insert("unit".to_string(), json!(unit));
+                            }
+                        }
+                        obj
                     })
                     .collect();
                 json!({
@@ -1041,8 +1417,9 @@ impl McpServer {
         }
 
         let scene = self.scene.as_mut().ok_or(McpError::NoProjectLoaded)?;
-        let el = scene
-            .element_mut(layer_id)
+        let (_, before_root) = snapshot_root_of(scene, layer_id)?;
+        let mut after_root = before_root.clone();
+        let el = find_in_root_mut(&mut after_root, layer_id)
             .ok_or(McpError::LayerNotFound(layer_id))?;
         let instance_id = el.effects.iter().map(|e| e.instance_id).max().unwrap_or(0) + 1;
         el.effects.push(EffectRef {
@@ -1051,6 +1428,13 @@ impl McpServer {
             enabled,
             params,
         });
+        self.undo.execute(
+            scene,
+            Box::new(BatchReplaceCommand::new(
+                "Add Effect",
+                vec![(before_root, after_root)],
+            )),
+        )?;
         Ok(json!({
             "layer_id": layer_id,
             "instance_id": instance_id,
@@ -1063,8 +1447,9 @@ impl McpServer {
         let layer_id = req_u64(args, "layer_id")?;
         let instance_id = req_u64(args, "instance_id")?;
         let scene = self.scene.as_mut().ok_or(McpError::NoProjectLoaded)?;
-        let el = scene
-            .element_mut(layer_id)
+        let (_, before_root) = snapshot_root_of(scene, layer_id)?;
+        let mut after_root = before_root.clone();
+        let el = find_in_root_mut(&mut after_root, layer_id)
             .ok_or(McpError::LayerNotFound(layer_id))?;
         let fx = el
             .effects
@@ -1084,20 +1469,29 @@ impl McpServer {
             })?;
             apply_effect_param_value(existing, val, param_name)?;
         }
-        Ok(json!({
+        let resp = json!({
             "layer_id": layer_id,
             "instance_id": instance_id,
             "effect_id": fx.effect_id,
             "enabled": fx.enabled
-        }))
+        });
+        self.undo.execute(
+            scene,
+            Box::new(BatchReplaceCommand::new(
+                "Update Effect Param",
+                vec![(before_root, after_root)],
+            )),
+        )?;
+        Ok(resp)
     }
 
     fn tool_remove_effect(&mut self, args: &Value) -> Result<Value, McpError> {
         let layer_id = req_u64(args, "layer_id")?;
         let instance_id = req_u64(args, "instance_id")?;
         let scene = self.scene.as_mut().ok_or(McpError::NoProjectLoaded)?;
-        let el = scene
-            .element_mut(layer_id)
+        let (_, before_root) = snapshot_root_of(scene, layer_id)?;
+        let mut after_root = before_root.clone();
+        let el = find_in_root_mut(&mut after_root, layer_id)
             .ok_or(McpError::LayerNotFound(layer_id))?;
         let pos = el
             .effects
@@ -1105,10 +1499,117 @@ impl McpServer {
             .position(|e| e.instance_id == instance_id)
             .ok_or(McpError::EffectInstanceNotFound(instance_id, layer_id))?;
         let removed = el.effects.remove(pos);
+        self.undo.execute(
+            scene,
+            Box::new(BatchReplaceCommand::new(
+                "Remove Effect",
+                vec![(before_root, after_root)],
+            )),
+        )?;
         Ok(json!({
             "layer_id": layer_id,
             "removed_instance_id": removed.instance_id,
             "removed_effect_id": removed.effect_id
+        }))
+    }
+
+    // ------------------------------------------------------------------------
+    // History & Portable Asset tools
+    // ------------------------------------------------------------------------
+
+    fn tool_undo(&mut self, args: &Value) -> Result<Value, McpError> {
+        let steps = opt_u64(args, "steps").unwrap_or(1).clamp(1, 200) as usize;
+        let scene = self.scene.as_mut().ok_or(McpError::NoProjectLoaded)?;
+        let mut undone_steps = 0_usize;
+        for _ in 0..steps {
+            if self.undo.undo(scene)? {
+                undone_steps += 1;
+            } else {
+                break;
+            }
+        }
+        scene.recompute_duration_to_fit_layers();
+        Ok(json!({
+            "undone_steps": undone_steps,
+            "can_undo": self.undo.can_undo(),
+            "can_redo": self.undo.can_redo(),
+            "dirty": self.undo.is_dirty()
+        }))
+    }
+
+    fn tool_redo(&mut self, args: &Value) -> Result<Value, McpError> {
+        let steps = opt_u64(args, "steps").unwrap_or(1).clamp(1, 200) as usize;
+        let scene = self.scene.as_mut().ok_or(McpError::NoProjectLoaded)?;
+        let mut redone_steps = 0_usize;
+        for _ in 0..steps {
+            if self.undo.redo(scene)? {
+                redone_steps += 1;
+            } else {
+                break;
+            }
+        }
+        scene.recompute_duration_to_fit_layers();
+        Ok(json!({
+            "redone_steps": redone_steps,
+            "can_undo": self.undo.can_undo(),
+            "can_redo": self.undo.can_redo(),
+            "dirty": self.undo.is_dirty()
+        }))
+    }
+
+    fn tool_collect_project_assets(&mut self, args: &Value) -> Result<Value, McpError> {
+        let bundle_fonts = opt_bool(args, "bundle_fonts").unwrap_or(true);
+        let save = opt_bool(args, "save").unwrap_or(true);
+
+        let project_dir = if let Some(raw_dir) = opt_str(args, "project_dir") {
+            self.policy.validate_path(raw_dir, &[])?
+        } else if let Some(active) = &self.active_bundle_path {
+            active
+                .parent()
+                .ok_or_else(|| bad_arg("project_dir", "active bundle has no parent directory"))?
+                .to_path_buf()
+        } else {
+            return Err(bad_arg(
+                "project_dir",
+                "no active bundle path; provide 'project_dir'",
+            ));
+        };
+
+        let scene = self.scene.as_mut().ok_or(McpError::NoProjectLoaded)?;
+        let font_paths = if bundle_fonts {
+            collect_font_file_paths_for_scene(scene, &self.font_manager)
+        } else {
+            Vec::new()
+        };
+
+        let report = collect_assets_into_dir(scene, &project_dir, &font_paths)?;
+        let bundled_fonts = if bundle_fonts {
+            collect_bundled_fonts(scene, &self.font_manager, &mut self.assets)
+        } else {
+            0
+        };
+
+        let saved_path = if save {
+            if let Some(target) = self.active_bundle_path.clone() {
+                scene.modified_epoch_ms = now_epoch_ms();
+                save_bundle(&target, scene, &self.assets)?;
+                self.undo.mark_saved();
+                Some(target.display().to_string())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        Ok(json!({
+            "project_dir": project_dir.display().to_string(),
+            "copied_media": report.copied_media,
+            "copied_fonts": report.copied_fonts,
+            "bundled_fonts": bundled_fonts,
+            "rewritten_refs": report.rewritten_refs,
+            "skipped_missing": report.skipped_missing,
+            "saved_path": saved_path
         }))
     }
 
@@ -1734,4 +2235,770 @@ fn now_epoch_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+// ============================================================================
+// Stage 1 MCP helpers: effect metadata, unified keyframes, text measurement
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TimeSpace {
+    LocalMs,
+    ProjectMs,
+}
+
+impl TimeSpace {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::LocalMs => "local_ms",
+            Self::ProjectMs => "project_ms",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum KeyframeTarget {
+    Property(String),
+    EffectParam { instance_id: u64, param: String },
+    EffectInstanceOnly(u64),
+}
+
+#[derive(Debug, Clone)]
+enum ValidatedKeyframeValue {
+    Float(f32),
+    Vec2(Vec2),
+    Vec3(Vec3),
+    Vec4(Vec4),
+    Quat(Quat),
+    Color(Color),
+}
+
+fn parse_time_space_str(raw: &str) -> Result<TimeSpace, McpError> {
+    match raw {
+        "local_ms" => Ok(TimeSpace::LocalMs),
+        "project_ms" => Ok(TimeSpace::ProjectMs),
+        other => Err(bad_arg(
+            "time_space",
+            format!("invalid time_space '{other}' (expected 'local_ms' or 'project_ms')"),
+        )),
+    }
+}
+
+fn parse_time_space_opt(v: Option<&Value>) -> Result<TimeSpace, McpError> {
+    match v {
+        None => Ok(TimeSpace::LocalMs),
+        Some(val) => {
+            let s = val
+                .as_str()
+                .ok_or_else(|| bad_arg("time_space", "expected string"))?;
+            parse_time_space_str(s)
+        }
+    }
+}
+
+fn parse_effect_property_str(raw: &str) -> Result<KeyframeTarget, McpError> {
+    let mut parts = raw.splitn(3, ':');
+    let prefix = parts.next().unwrap_or("");
+    let inst_str = parts.next().unwrap_or("");
+    let param = parts.next().unwrap_or("");
+    if prefix != "effect" || inst_str.is_empty() || param.is_empty() {
+        return Err(bad_arg(
+            "property",
+            format!("invalid effect property '{raw}' (expected 'effect:<instance_id>:<param>')"),
+        ));
+    }
+    let instance_id = inst_str.parse::<u64>().map_err(|_| {
+        bad_arg(
+            "property",
+            format!("invalid effect instance_id '{inst_str}' in '{raw}'"),
+        )
+    })?;
+    Ok(KeyframeTarget::EffectParam {
+        instance_id,
+        param: param.to_string(),
+    })
+}
+
+fn parse_keyframe_target(args: &Value) -> Result<KeyframeTarget, McpError> {
+    let inst_opt = opt_u64(args, "instance_id");
+    let param_opt = opt_str(args, "param");
+    let prop_opt = opt_str(args, "property");
+
+    match (inst_opt, param_opt) {
+        (Some(instance_id), Some(param)) => {
+            if param.trim().is_empty() {
+                return Err(bad_arg("param", "must be a non-empty parameter name"));
+            }
+            return Ok(KeyframeTarget::EffectParam {
+                instance_id,
+                param: param.to_string(),
+            });
+        }
+        (Some(_), None) => {
+            return Err(bad_arg("param", "required when 'instance_id' is specified"));
+        }
+        (None, Some(_)) => {
+            return Err(bad_arg("instance_id", "required when 'param' is specified"));
+        }
+        (None, None) => {}
+    }
+
+    let prop = prop_opt.ok_or_else(|| {
+        bad_arg(
+            "property",
+            "provide 'property' or both 'instance_id' and 'param'",
+        )
+    })?;
+    if prop.starts_with("effect:") {
+        parse_effect_property_str(prop)
+    } else {
+        Ok(KeyframeTarget::Property(prop.to_string()))
+    }
+}
+
+fn resolve_local_time(
+    el: &SceneElement,
+    global_start_ms: i32,
+    raw_time_ms: f64,
+    time_space: TimeSpace,
+    strict_bounds: bool,
+) -> Result<f64, McpError> {
+    if !raw_time_ms.is_finite() {
+        return Err(bad_arg("time_ms", "must be finite"));
+    }
+    let local_t = match time_space {
+        TimeSpace::LocalMs => raw_time_ms,
+        TimeSpace::ProjectMs => raw_time_ms - f64::from(global_start_ms),
+    };
+    if !local_t.is_finite() {
+        return Err(bad_arg("time_ms", "converted local time is not finite"));
+    }
+    if strict_bounds {
+        let dur_ms = (el.end_time_ms - el.start_time_ms).max(0) as f64;
+        if local_t < 0.0 || local_t > dur_ms {
+            let max_display = match time_space {
+                TimeSpace::LocalMs => dur_ms,
+                TimeSpace::ProjectMs => f64::from(global_start_ms) + dur_ms,
+            };
+            let min_display = match time_space {
+                TimeSpace::LocalMs => 0.0,
+                TimeSpace::ProjectMs => f64::from(global_start_ms),
+            };
+            return Err(bad_arg(
+                "time_ms",
+                format!(
+                    "time {raw_time_ms} ({}) is outside layer {} range [{min_display}, {max_display}]",
+                    time_space.as_str(),
+                    el.id
+                ),
+            ));
+        }
+    }
+    Ok(local_t)
+}
+
+fn validate_keyframe_value(
+    el: &SceneElement,
+    target: &KeyframeTarget,
+    val: &Value,
+    clamp_opacity: bool,
+) -> Result<ValidatedKeyframeValue, McpError> {
+    match target {
+        KeyframeTarget::Property(prop) => match prop.as_str() {
+            "location" => Ok(ValidatedKeyframeValue::Vec3(parse_vec3(val, "value")?)),
+            "pivot" | "scale" | "skew" => Ok(ValidatedKeyframeValue::Vec2(parse_vec2(val, "value")?)),
+            "orientation" | "size" | "rotation" => {
+                Ok(ValidatedKeyframeValue::Float(parse_f32_val(val, "value")?))
+            }
+            "opacity" => {
+                let mut f = parse_f32_val(val, "value")?;
+                if clamp_opacity {
+                    f = f.clamp(0.0, 1.0);
+                } else if !(0.0..=1.0).contains(&f) {
+                    return Err(bad_arg("value", "opacity must be within [0.0, 1.0]"));
+                }
+                Ok(ValidatedKeyframeValue::Float(f))
+            }
+            "fill_color" => Ok(ValidatedKeyframeValue::Color(parse_color_val(val)?)),
+            "text_size" | "text_line_height" | "text_tracking" | "typewriter_start"
+            | "typewriter_end" => {
+                if el.text.is_none() {
+                    return Err(bad_arg("property", "layer is not a text layer"));
+                }
+                let f = parse_f32_val(val, "value")?;
+                if prop == "text_size" && f < 1.0 {
+                    return Err(bad_arg("value", "text_size must be >= 1.0"));
+                }
+                Ok(ValidatedKeyframeValue::Float(f))
+            }
+            "text_color" => {
+                if el.text.is_none() {
+                    return Err(bad_arg("property", "layer is not a text layer"));
+                }
+                Ok(ValidatedKeyframeValue::Color(parse_color_val(val)?))
+            }
+            other => Err(bad_arg("property", format!("unknown property '{other}'"))),
+        },
+        KeyframeTarget::EffectParam { instance_id, param } => {
+            let fx = el
+                .effects
+                .iter()
+                .find(|e| e.instance_id == *instance_id)
+                .ok_or(McpError::EffectInstanceNotFound(*instance_id, el.id))?;
+            let slot = fx.params.get(param).ok_or_else(|| {
+                bad_arg(
+                    "param",
+                    format!("param '{param}' not found on effect '{}'", fx.effect_id),
+                )
+            })?;
+            match slot {
+                EffectParamValue::Float(_) => {
+                    Ok(ValidatedKeyframeValue::Float(parse_f32_val(val, "value")?))
+                }
+                EffectParamValue::Color(_) => Ok(ValidatedKeyframeValue::Color(parse_color_val(val)?)),
+                EffectParamValue::Vec2(_) => {
+                    Ok(ValidatedKeyframeValue::Vec2(parse_vec2(val, "value")?))
+                }
+                EffectParamValue::Vec3(_) => {
+                    Ok(ValidatedKeyframeValue::Vec3(parse_vec3(val, "value")?))
+                }
+                EffectParamValue::Vec4(_) => {
+                    Ok(ValidatedKeyframeValue::Vec4(parse_vec4(val, "value")?))
+                }
+                EffectParamValue::Quat(_) => {
+                    let v = parse_vec4(val, "value")?;
+                    Ok(ValidatedKeyframeValue::Quat(Quat::new(v.x, v.y, v.z, v.w)))
+                }
+                _ => Err(bad_arg(
+                    "param",
+                    format!("param '{param}' on effect '{}' is not animatable", fx.effect_id),
+                )),
+            }
+        }
+        KeyframeTarget::EffectInstanceOnly(_) => {
+            Err(bad_arg("param", "missing required parameter name"))
+        }
+    }
+}
+
+fn apply_validated_keyframe(
+    el: &mut SceneElement,
+    target: &KeyframeTarget,
+    local_t: f64,
+    easing: Easing,
+    val: &ValidatedKeyframeValue,
+) -> Result<(), McpError> {
+    match target {
+        KeyframeTarget::Property(prop) => match (prop.as_str(), val) {
+            ("location", ValidatedKeyframeValue::Vec3(v)) => {
+                el.transform
+                    .location
+                    .set_keyframe(Keyframe::new(*v, local_t).with_easing(easing), 0.5)?;
+            }
+            ("pivot", ValidatedKeyframeValue::Vec2(v)) => {
+                el.transform
+                    .pivot
+                    .set_keyframe(Keyframe::new(*v, local_t).with_easing(easing), 0.5)?;
+            }
+            ("scale", ValidatedKeyframeValue::Vec2(v)) => {
+                el.transform
+                    .scale
+                    .set_keyframe(Keyframe::new(*v, local_t).with_easing(easing), 0.5)?;
+            }
+            ("skew", ValidatedKeyframeValue::Vec2(v)) => {
+                el.transform
+                    .skew
+                    .set_keyframe(Keyframe::new(*v, local_t).with_easing(easing), 0.5)?;
+            }
+            ("orientation", ValidatedKeyframeValue::Float(f)) => {
+                el.transform
+                    .orientation
+                    .set_keyframe(Keyframe::new(*f, local_t).with_easing(easing), 0.5)?;
+            }
+            ("size", ValidatedKeyframeValue::Float(f)) => {
+                el.transform
+                    .size
+                    .set_keyframe(Keyframe::new(*f, local_t).with_easing(easing), 0.5)?;
+            }
+            ("rotation", ValidatedKeyframeValue::Float(f)) => {
+                el.transform
+                    .rotation
+                    .set_keyframe(Keyframe::new(*f, local_t).with_easing(easing), 0.5)?;
+            }
+            ("opacity", ValidatedKeyframeValue::Float(f)) => {
+                el.transform
+                    .opacity
+                    .set_keyframe(Keyframe::new(*f, local_t).with_easing(easing), 0.5)?;
+            }
+            ("fill_color", ValidatedKeyframeValue::Color(c)) => {
+                el.fill_color
+                    .set_keyframe(Keyframe::new(*c, local_t).with_easing(easing), 0.5)?;
+            }
+            ("text_size", ValidatedKeyframeValue::Float(f)) => {
+                let txt = el
+                    .text
+                    .as_mut()
+                    .ok_or_else(|| bad_arg("property", "layer is not a text layer"))?;
+                txt.size
+                    .set_keyframe(Keyframe::new(*f, local_t).with_easing(easing), 0.5)?;
+            }
+            ("text_color", ValidatedKeyframeValue::Color(c)) => {
+                let txt = el
+                    .text
+                    .as_mut()
+                    .ok_or_else(|| bad_arg("property", "layer is not a text layer"))?;
+                txt.color
+                    .set_keyframe(Keyframe::new(*c, local_t).with_easing(easing), 0.5)?;
+            }
+            ("text_line_height", ValidatedKeyframeValue::Float(f)) => {
+                let txt = el
+                    .text
+                    .as_mut()
+                    .ok_or_else(|| bad_arg("property", "layer is not a text layer"))?;
+                txt.line_height
+                    .set_keyframe(Keyframe::new(*f, local_t).with_easing(easing), 0.5)?;
+            }
+            ("text_tracking", ValidatedKeyframeValue::Float(f)) => {
+                let txt = el
+                    .text
+                    .as_mut()
+                    .ok_or_else(|| bad_arg("property", "layer is not a text layer"))?;
+                txt.tracking
+                    .set_keyframe(Keyframe::new(*f, local_t).with_easing(easing), 0.5)?;
+            }
+            ("typewriter_start", ValidatedKeyframeValue::Float(f)) => {
+                let txt = el
+                    .text
+                    .as_mut()
+                    .ok_or_else(|| bad_arg("property", "layer is not a text layer"))?;
+                txt.typewriter_start
+                    .set_keyframe(Keyframe::new(*f, local_t).with_easing(easing), 0.5)?;
+            }
+            ("typewriter_end", ValidatedKeyframeValue::Float(f)) => {
+                let txt = el
+                    .text
+                    .as_mut()
+                    .ok_or_else(|| bad_arg("property", "layer is not a text layer"))?;
+                txt.typewriter_end
+                    .set_keyframe(Keyframe::new(*f, local_t).with_easing(easing), 0.5)?;
+            }
+            _ => {
+                return Err(bad_arg(
+                    "property",
+                    format!("mismatched value type for property '{prop}'"),
+                ))
+            }
+        },
+        KeyframeTarget::EffectParam { instance_id, param } => {
+            let fx = el
+                .effects
+                .iter_mut()
+                .find(|e| e.instance_id == *instance_id)
+                .ok_or(McpError::EffectInstanceNotFound(*instance_id, el.id))?;
+            let slot = fx.params.get_mut(param).ok_or_else(|| {
+                bad_arg(
+                    "param",
+                    format!("param '{param}' not found on effect '{}'", fx.effect_id),
+                )
+            })?;
+            match (slot, val) {
+                (EffectParamValue::Float(k), ValidatedKeyframeValue::Float(f)) => {
+                    k.set_keyframe(Keyframe::new(*f, local_t).with_easing(easing), 0.5)?;
+                }
+                (EffectParamValue::Color(k), ValidatedKeyframeValue::Color(c)) => {
+                    k.set_keyframe(Keyframe::new(*c, local_t).with_easing(easing), 0.5)?;
+                }
+                (EffectParamValue::Vec2(k), ValidatedKeyframeValue::Vec2(v)) => {
+                    k.set_keyframe(Keyframe::new(*v, local_t).with_easing(easing), 0.5)?;
+                }
+                (EffectParamValue::Vec3(k), ValidatedKeyframeValue::Vec3(v)) => {
+                    k.set_keyframe(Keyframe::new(*v, local_t).with_easing(easing), 0.5)?;
+                }
+                (EffectParamValue::Vec4(k), ValidatedKeyframeValue::Vec4(v)) => {
+                    k.set_keyframe(Keyframe::new(*v, local_t).with_easing(easing), 0.5)?;
+                }
+                (EffectParamValue::Quat(k), ValidatedKeyframeValue::Quat(q)) => {
+                    k.set_keyframe(Keyframe::new(*q, local_t).with_easing(easing), 0.5)?;
+                }
+                _ => {
+                    return Err(bad_arg(
+                        "param",
+                        format!("mismatched value type for effect param '{param}'"),
+                    ))
+                }
+            }
+        }
+        KeyframeTarget::EffectInstanceOnly(_) => {
+            return Err(bad_arg("param", "missing required parameter name"));
+        }
+    }
+    Ok(())
+}
+
+fn snapshot_root_of(
+    scene: &Scene,
+    layer_id: ElementId,
+) -> Result<(ElementId, SceneElement), McpError> {
+    let root_id = scene
+        .root_element_id_of(layer_id)
+        .ok_or(McpError::LayerNotFound(layer_id))?;
+    let root = scene
+        .element(root_id)
+        .ok_or(McpError::LayerNotFound(root_id))?
+        .clone();
+    Ok((root_id, root))
+}
+
+fn find_in_root_mut(root: &mut SceneElement, target_id: ElementId) -> Option<&mut SceneElement> {
+    if root.id == target_id {
+        return Some(root);
+    }
+    if let Some(sub) = root.nested_scene.as_deref_mut() {
+        return sub.element_deep_mut(target_id);
+    }
+    None
+}
+
+fn slider_unit(slider_type: SliderType) -> Option<&'static str> {
+    match slider_type {
+        SliderType::Angle | SliderType::AngleRange => Some("deg"),
+        SliderType::Percent | SliderType::RelativePercent => Some("%"),
+        SliderType::Seconds => Some("s"),
+        SliderType::Frames => Some("frames"),
+        SliderType::Hz => Some("Hz"),
+        SliderType::Rpm => Some("rpm"),
+        SliderType::Kelvin => Some("K"),
+        SliderType::Float | SliderType::Integer | SliderType::RelativeFloat => None,
+    }
+}
+
+fn param_control_meta(control: &ParamControl) -> (Value, Value, Option<&'static str>) {
+    match control {
+        ParamControl::Slider {
+            slider_type,
+            min,
+            max,
+            ..
+        } => (json!(min), json!(max), slider_unit(*slider_type)),
+        ParamControl::Spinner { min, max, .. } => (json!(min), json!(max), None),
+        _ => (Value::Null, Value::Null, None),
+    }
+}
+
+fn effect_param_default_json(val: &EffectParamValue) -> Value {
+    match val {
+        EffectParamValue::Float(k) => json!(k.value),
+        EffectParamValue::Int(i) => json!(i),
+        EffectParamValue::Bool(b) => json!(b),
+        EffectParamValue::Color(k) => json!(k.value.to_hex()),
+        EffectParamValue::Vec2(k) => json!([k.value.x, k.value.y]),
+        EffectParamValue::Vec3(k) => json!([k.value.x, k.value.y, k.value.z]),
+        EffectParamValue::Vec4(k) => json!([k.value.x, k.value.y, k.value.z, k.value.w]),
+        EffectParamValue::Quat(k) => json!([k.value.x, k.value.y, k.value.z, k.value.w]),
+        EffectParamValue::Texture(opt) => opt
+            .as_ref()
+            .map(|s| json!(s))
+            .unwrap_or(Value::Null),
+        EffectParamValue::Text(s) => json!(s),
+    }
+}
+
+fn keyable_json<T, F>(k: &Keyable<T>, global_start_ms: i32, to_json: F) -> Value
+where
+    F: Fn(&T) -> Value,
+{
+    let kfs: Vec<Value> = k
+        .keyframes
+        .iter()
+        .enumerate()
+        .map(|(idx, kf)| {
+            json!({
+                "index": idx,
+                "time_ms": kf.time_ms,
+                "project_ms": kf.time_ms + f64::from(global_start_ms),
+                "value": to_json(&kf.value),
+                "easing": kf.easing
+            })
+        })
+        .collect();
+    json!({
+        "value": to_json(&k.value),
+        "animated": !kfs.is_empty(),
+        "keyframes": kfs
+    })
+}
+
+fn collect_keyframes_recursive(
+    scene: &Scene,
+    parent_start_ms: i32,
+    layer_filter: Option<ElementId>,
+    target_filter: Option<&KeyframeTarget>,
+    out: &mut Vec<Value>,
+) {
+    for el in &scene.elements {
+        let global_start = parent_start_ms.saturating_add(el.start_time_ms);
+        let global_end = parent_start_ms.saturating_add(el.end_time_ms);
+        let include = layer_filter.is_none_or(|id| id == el.id);
+
+        if include {
+            let mut props = serde_json::Map::new();
+            let mut maybe_prop = |name: &str, animated: bool, val: Value| {
+                let want = match target_filter {
+                    None => animated,
+                    Some(KeyframeTarget::Property(p)) => p == name,
+                    _ => false,
+                };
+                if want {
+                    props.insert(name.to_string(), val);
+                }
+            };
+
+            maybe_prop(
+                "location",
+                el.transform.location.is_animated(),
+                keyable_json(&el.transform.location, global_start, |v| json!([v.x, v.y, v.z])),
+            );
+            maybe_prop(
+                "pivot",
+                el.transform.pivot.is_animated(),
+                keyable_json(&el.transform.pivot, global_start, |v| json!([v.x, v.y])),
+            );
+            maybe_prop(
+                "scale",
+                el.transform.scale.is_animated(),
+                keyable_json(&el.transform.scale, global_start, |v| json!([v.x, v.y])),
+            );
+            maybe_prop(
+                "orientation",
+                el.transform.orientation.is_animated(),
+                keyable_json(&el.transform.orientation, global_start, |v| json!(v)),
+            );
+            maybe_prop(
+                "size",
+                el.transform.size.is_animated(),
+                keyable_json(&el.transform.size, global_start, |v| json!(v)),
+            );
+            maybe_prop(
+                "rotation",
+                el.transform.rotation.is_animated(),
+                keyable_json(&el.transform.rotation, global_start, |v| json!(v)),
+            );
+            maybe_prop(
+                "opacity",
+                el.transform.opacity.is_animated(),
+                keyable_json(&el.transform.opacity, global_start, |v| json!(v)),
+            );
+            maybe_prop(
+                "skew",
+                el.transform.skew.is_animated(),
+                keyable_json(&el.transform.skew, global_start, |v| json!([v.x, v.y])),
+            );
+            maybe_prop(
+                "fill_color",
+                el.fill_color.is_animated(),
+                keyable_json(&el.fill_color, global_start, |c| json!(c.to_hex())),
+            );
+            if let Some(txt) = &el.text {
+                maybe_prop(
+                    "text_size",
+                    txt.size.is_animated(),
+                    keyable_json(&txt.size, global_start, |v| json!(v)),
+                );
+                maybe_prop(
+                    "text_color",
+                    txt.color.is_animated(),
+                    keyable_json(&txt.color, global_start, |c| json!(c.to_hex())),
+                );
+                maybe_prop(
+                    "text_line_height",
+                    txt.line_height.is_animated(),
+                    keyable_json(&txt.line_height, global_start, |v| json!(v)),
+                );
+                maybe_prop(
+                    "text_tracking",
+                    txt.tracking.is_animated(),
+                    keyable_json(&txt.tracking, global_start, |v| json!(v)),
+                );
+                maybe_prop(
+                    "typewriter_start",
+                    txt.typewriter_start.is_animated(),
+                    keyable_json(&txt.typewriter_start, global_start, |v| json!(v)),
+                );
+                maybe_prop(
+                    "typewriter_end",
+                    txt.typewriter_end.is_animated(),
+                    keyable_json(&txt.typewriter_end, global_start, |v| json!(v)),
+                );
+            }
+
+            let mut effects_out = Vec::new();
+            for fx in &el.effects {
+                let fx_matches = match target_filter {
+                    None => true,
+                    Some(KeyframeTarget::EffectInstanceOnly(iid)) => fx.instance_id == *iid,
+                    Some(KeyframeTarget::EffectParam { instance_id, .. }) => {
+                        fx.instance_id == *instance_id
+                    }
+                    Some(KeyframeTarget::Property(_)) => false,
+                };
+                if !fx_matches {
+                    continue;
+                }
+                let mut params_out = Vec::new();
+                for (pname, pval) in &fx.params {
+                    if let Some(KeyframeTarget::EffectParam { param, .. }) = target_filter {
+                        if param != pname {
+                            continue;
+                        }
+                    }
+                    let (animatable, is_anim, info) = match pval {
+                        EffectParamValue::Float(k) => (
+                            true,
+                            k.is_animated(),
+                            keyable_json(k, global_start, |v| json!(v)),
+                        ),
+                        EffectParamValue::Color(k) => (
+                            true,
+                            k.is_animated(),
+                            keyable_json(k, global_start, |c| json!(c.to_hex())),
+                        ),
+                        EffectParamValue::Vec2(k) => (
+                            true,
+                            k.is_animated(),
+                            keyable_json(k, global_start, |v| json!([v.x, v.y])),
+                        ),
+                        EffectParamValue::Vec3(k) => (
+                            true,
+                            k.is_animated(),
+                            keyable_json(k, global_start, |v| json!([v.x, v.y, v.z])),
+                        ),
+                        EffectParamValue::Vec4(k) => (
+                            true,
+                            k.is_animated(),
+                            keyable_json(k, global_start, |v| json!([v.x, v.y, v.z, v.w])),
+                        ),
+                        EffectParamValue::Quat(k) => (
+                            true,
+                            k.is_animated(),
+                            keyable_json(k, global_start, |q| json!([q.x, q.y, q.z, q.w])),
+                        ),
+                        other => (
+                            false,
+                            false,
+                            json!({
+                                "value": effect_param_default_json(other),
+                                "animated": false,
+                                "keyframes": []
+                            }),
+                        ),
+                    };
+                    if is_anim || target_filter.is_some() {
+                        params_out.push(json!({
+                            "param": pname,
+                            "animatable": animatable,
+                            "data": info
+                        }));
+                    }
+                }
+                if !params_out.is_empty() || matches!(target_filter, Some(KeyframeTarget::EffectInstanceOnly(_))) {
+                    effects_out.push(json!({
+                        "instance_id": fx.instance_id,
+                        "effect_id": fx.effect_id,
+                        "enabled": fx.enabled,
+                        "params": params_out
+                    }));
+                }
+            }
+
+            if layer_filter.is_some() || target_filter.is_some() || !props.is_empty() || !effects_out.is_empty() {
+                if layer_filter.is_some() || !props.is_empty() || !effects_out.is_empty() {
+                    out.push(json!({
+                        "layer_id": el.id,
+                        "label": el.label,
+                        "start_ms": el.start_time_ms,
+                        "end_ms": el.end_time_ms,
+                        "project_start_ms": global_start,
+                        "project_end_ms": global_end,
+                        "properties": props,
+                        "effects": effects_out
+                    }));
+                }
+            }
+        }
+
+        if let Some(sub) = el.nested_scene.as_deref() {
+            collect_keyframes_recursive(sub, global_start, layer_filter, target_filter, out);
+        }
+    }
+}
+
+fn collect_font_file_paths_for_scene(scene: &Scene, mgr: &FontManager) -> Vec<PathBuf> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    collect_font_file_paths_recursive(scene, mgr, &mut seen, &mut out);
+    out
+}
+
+fn collect_font_file_paths_recursive(
+    scene: &Scene,
+    mgr: &FontManager,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<PathBuf>,
+) {
+    for el in &scene.elements {
+        if let Some(nested) = el.nested_scene.as_deref() {
+            collect_font_file_paths_recursive(nested, mgr, seen, out);
+        }
+        if let Some(txt) = &el.text {
+            let fk = format!(
+                "{}::{}",
+                txt.font_family.to_lowercase(),
+                txt.font_style.to_lowercase()
+            );
+            if seen.insert(fk) {
+                if let Some(entry) = mgr.find_font(&txt.font_family, &txt.font_style) {
+                    if entry.path.is_file() {
+                        out.push(entry.path.clone());
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn resolve_font_bytes_for_measure(
+    family: &str,
+    style: &str,
+    mgr: &FontManager,
+    assets: &BTreeMap<String, Vec<u8>>,
+) -> Result<(Vec<u8>, String, String, bool), McpError> {
+    if let Some(entry) = mgr.find_font(family, style) {
+        if let Ok(bytes) = mgr.read_font_bytes(entry) {
+            return Ok((bytes, entry.family.clone(), entry.style.clone(), false));
+        }
+    }
+    let fam_lower = family.to_ascii_lowercase().replace(' ', "");
+    if !fam_lower.is_empty() {
+        for (k, bytes) in assets {
+            if k.starts_with(BUNDLED_FONTS_PREFIX)
+                && k.to_ascii_lowercase().replace('_', "").contains(&fam_lower)
+            {
+                return Ok((bytes.clone(), family.to_string(), style.to_string(), false));
+            }
+        }
+    }
+    if let Some(entry) = mgr.find_font("Inter", "Regular") {
+        if let Ok(bytes) = mgr.read_font_bytes(entry) {
+            return Ok((bytes, entry.family.clone(), entry.style.clone(), true));
+        }
+    }
+    if let Some(entry) = mgr.builtin.first().or_else(|| mgr.imported.first()) {
+        if let Ok(bytes) = mgr.read_font_bytes(entry) {
+            return Ok((bytes, entry.family.clone(), entry.style.clone(), true));
+        }
+    }
+    Err(bad_arg(
+        "font_family",
+        format!("no font bytes found for '{family} {style}' (and no fallback font available)"),
+    ))
 }

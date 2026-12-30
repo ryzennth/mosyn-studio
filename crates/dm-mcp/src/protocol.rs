@@ -2,7 +2,7 @@
 
 use serde_json::{json, Value};
 
-/// Returns the JSON array of all 26 MCP tool definitions exposed by `MosynMCP`.
+/// Returns the JSON array of all 33 MCP tool definitions exposed by `MosynMCP`.
 pub fn tool_definitions() -> Value {
     Value::Array(vec![
         // --- Project ---
@@ -209,39 +209,117 @@ pub fn tool_definitions() -> Value {
         }),
         json!({
             "name": "set_keyframe",
-            "description": "Insert or update a keyframe on a layer property (location, pivot, scale, orientation, size, rotation, opacity, skew, fill_color, text_size, text_color, text_line_height, text_tracking, typewriter_start, typewriter_end).",
+            "description": "Insert or update a keyframe on a layer transform/fill/text property OR an effect parameter (via instance_id + param, or property='effect:<instance_id>:<param>').",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "layer_id": { "type": "integer" },
                     "property": {
                         "type": "string",
-                        "enum": [
-                            "location", "pivot", "scale", "orientation", "size",
-                            "rotation", "opacity", "skew", "fill_color",
-                            "text_size", "text_color", "text_line_height",
-                            "text_tracking", "typewriter_start", "typewriter_end"
-                        ]
+                        "description": "Built-in property name (location, pivot, scale, orientation, size, rotation, opacity, skew, fill_color, text_size, text_color, text_line_height, text_tracking, typewriter_start, typewriter_end) or 'effect:<instance_id>:<param>'."
                     },
-                    "time_ms": { "type": "number", "description": "Local timestamp relative to layer start_ms." },
+                    "instance_id": { "type": "integer", "description": "Optional effect instance ID to keyframe an effect parameter directly." },
+                    "param": { "type": "string", "description": "Optional effect parameter name (used with instance_id)." },
+                    "time_ms": { "type": "number", "description": "Timestamp in time_space (default local_ms relative to layer start_ms)." },
+                    "time_space": { "type": "string", "enum": ["local_ms", "project_ms"], "default": "local_ms" },
                     "value": { "description": "Number, [x,y], [x,y,z], or color string (#RRGGBBAA / rgba(...))." },
                     "easing": { "description": "Easing name (linear, ease_in, ease_out, ease_in_out) or object matching dm-core Easing." }
                 },
-                "required": ["layer_id", "property", "time_ms", "value"]
+                "required": ["layer_id", "time_ms", "value"]
+            }
+        }),
+        json!({
+            "name": "keyframe_effect_param",
+            "description": "Insert or update a keyframe on a specific effect instance parameter (safe when a layer has multiple instances of the same effect).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "layer_id": { "type": "integer" },
+                    "instance_id": { "type": "integer" },
+                    "param": { "type": "string" },
+                    "time_ms": { "type": "number" },
+                    "time_space": { "type": "string", "enum": ["local_ms", "project_ms"], "default": "local_ms" },
+                    "value": { "description": "Number, [x,y], [x,y,z], [x,y,z,w], or color string (#RRGGBBAA / rgba(...))." },
+                    "easing": { "description": "Easing name (linear, ease_in, ease_out, ease_in_out) or object matching dm-core Easing." }
+                },
+                "required": ["layer_id", "instance_id", "param", "time_ms", "value"]
+            }
+        }),
+        json!({
+            "name": "batch_keyframes",
+            "description": "Atomically validate and apply multiple transform, style, text, or effect keyframes in a single undo/redo step. Rejects the entire batch with the failing entry index if any entry is invalid.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "time_space": {
+                        "type": "string",
+                        "enum": ["project_ms", "local_ms"],
+                        "description": "Explicit time coordinate system for all entries in this batch."
+                    },
+                    "keyframes": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "layer_id": { "type": "integer" },
+                                "property": { "type": "string", "description": "Property name or 'effect:<instance_id>:<param>'." },
+                                "instance_id": { "type": "integer" },
+                                "param": { "type": "string" },
+                                "time_ms": { "type": "number" },
+                                "value": {},
+                                "easing": {}
+                            },
+                            "required": ["layer_id", "time_ms", "value"]
+                        }
+                    }
+                },
+                "required": ["time_space", "keyframes"]
+            }
+        }),
+        json!({
+            "name": "get_keyframes",
+            "description": "Inspect all keyframes (transform, fill, text, and effect parameters) for a layer or the whole project.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "layer_id": { "type": "integer", "description": "Optional layer filter (includes nested groups)." },
+                    "property": { "type": "string", "description": "Optional property filter (or 'effect:<instance_id>:<param>')." },
+                    "instance_id": { "type": "integer", "description": "Optional effect instance filter." },
+                    "param": { "type": "string", "description": "Optional effect parameter filter." }
+                }
             }
         }),
         json!({
             "name": "remove_keyframe",
-            "description": "Remove a keyframe by index or nearest timestamp from a layer property.",
+            "description": "Remove a keyframe by index or nearest timestamp from a layer property or effect parameter.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "layer_id": { "type": "integer" },
                     "property": { "type": "string" },
+                    "instance_id": { "type": "integer" },
+                    "param": { "type": "string" },
                     "index": { "type": "integer", "minimum": 0 },
-                    "time_ms": { "type": "number" }
+                    "time_ms": { "type": "number" },
+                    "time_space": { "type": "string", "enum": ["local_ms", "project_ms"], "default": "local_ms" }
                 },
-                "required": ["layer_id", "property"]
+                "required": ["layer_id"]
+            }
+        }),
+        json!({
+            "name": "measure_text",
+            "description": "Measure a text layer (or inline text/font) using real font outlines, returning line_box, glyph_bounds, baseline_offset, and visual_center_offset for accurate visual centering.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "layer_id": { "type": "integer", "description": "Text layer ID to measure (supports nested groups and bundled fonts)." },
+                    "time_ms": { "type": "number", "description": "Local evaluation time for animated text properties (default 0)." },
+                    "text": { "type": "string", "description": "Optional text override (or inline text when layer_id is omitted)." },
+                    "font_family": { "type": "string", "description": "Optional font family override." },
+                    "font_style": { "type": "string", "description": "Optional font style override." },
+                    "size": { "type": "number", "minimum": 1, "description": "Optional font size override." }
+                }
             }
         }),
         json!({
@@ -300,7 +378,7 @@ pub fn tool_definitions() -> Value {
         // --- Effects ---
         json!({
             "name": "list_effects",
-            "description": "List or search the 80 data-driven visual effects loaded from EffectRegistry.",
+            "description": "List or search the 80 data-driven visual effects loaded from EffectRegistry, including parameter metadata (name, min, max, default, unit, animatable).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -348,6 +426,39 @@ pub fn tool_definitions() -> Value {
                     "instance_id": { "type": "integer" }
                 },
                 "required": ["layer_id", "instance_id"]
+            }
+        }),
+        // --- History & Portable Assets ---
+        json!({
+            "name": "undo",
+            "description": "Undo one or more recent edit commands (including atomic batch_keyframes) on the active project.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "steps": { "type": "integer", "minimum": 1, "maximum": 200, "default": 1 }
+                }
+            }
+        }),
+        json!({
+            "name": "redo",
+            "description": "Redo one or more previously undone edit commands on the active project.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "steps": { "type": "integer", "minimum": 1, "maximum": 200, "default": 1 }
+                }
+            }
+        }),
+        json!({
+            "name": "collect_project_assets",
+            "description": "Collect and bundle all reachable media (images, video, audio) and fonts (including inside nested groups) into portable relative paths under <project_dir>/assets/.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_dir": { "type": "string", "description": "Optional target project directory (defaults to parent directory of the active .dmproj)." },
+                    "bundle_fonts": { "type": "boolean", "default": true },
+                    "save": { "type": "boolean", "default": true, "description": "Save the active .dmproj bundle after rewriting relative paths." }
+                }
             }
         }),
         // --- Render & Export ---

@@ -25,6 +25,199 @@ pub struct TextLayoutResult {
     pub has_content: bool,
 }
 
+/// Axis-aligned rectangle in layer-local pixel coordinates (origin at layer pivot/anchor).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct TextBoundsRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// Detailed typographic and real glyph-ink bounds for accurate visual centering.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct TextMetrics {
+    /// Standard typographic line box covering ascent - descent + line_gap across all lines.
+    pub line_box: TextBoundsRect,
+    /// Tight ink bounding box derived from outlined glyph vector contours.
+    pub glyph_bounds: TextBoundsRect,
+    /// First-line baseline Y offset relative to layer local origin (0, 0).
+    pub baseline_offset: f32,
+    /// `[dx, dy]` offset from layer local origin (0, 0) to the visual center of `glyph_bounds`.
+    pub visual_center_offset: [f32; 2],
+    /// `[dx, dy]` offset from layer local origin (0, 0) to the center of `line_box`.
+    pub line_box_center_offset: [f32; 2],
+    pub ascent: f32,
+    pub descent: f32,
+    pub line_gap: f32,
+    pub font_size: f32,
+    pub line_count: usize,
+    pub has_content: bool,
+}
+
+/// Measures a [`StyledText`] block directly from font bytes without requiring a GPU device.
+///
+/// Uses the exact same wrapping, alignment, tracking, leading, and baseline rules as
+/// [`FontAtlas::layout_text_at`] so `visual_center_offset` aligns with rendered pixels.
+pub fn measure_text_metrics(
+    font_bytes: &[u8],
+    text: &StyledText,
+    local_t: f64,
+) -> Result<TextMetrics, RenderError> {
+    let font =
+        FontArc::try_from_vec(font_bytes.to_vec()).map_err(|e| RenderError::FontLoad(e.to_string()))?;
+    let font_size = text.size.evaluate(local_t).clamp(8.0, 512.0);
+    let scaled = font.as_scaled(PxScale::from(font_size));
+    let ascent = scaled.ascent();
+    let descent = scaled.descent();
+    let line_gap = scaled.line_gap();
+    let lh_mul = text.line_height.evaluate(local_t).clamp(0.5, 4.0);
+    let tracking = text.tracking.evaluate(local_t);
+    let word_sp = text.word_spacing;
+    let line_height = (ascent - descent + line_gap) * lh_mul;
+
+    let display = text.effective_text(local_t);
+    if display.is_empty() {
+        return Ok(TextMetrics {
+            ascent,
+            descent,
+            line_gap,
+            font_size,
+            line_count: 0,
+            has_content: false,
+            ..TextMetrics::default()
+        });
+    }
+
+    let measure_line = |s: &str| -> f32 {
+        s.chars()
+            .map(|ch| {
+                let gid = font.glyph_id(ch);
+                let extra_ws = if ch == ' ' { word_sp } else { 0.0 };
+                scaled.h_advance(gid) + tracking + extra_ws
+            })
+            .sum()
+    };
+
+    let lines: Vec<String> = match text.box_mode {
+        TextBoxMode::AutoWidth => display.split('\n').map(str::to_string).collect(),
+        TextBoxMode::ParagraphBox => {
+            StyledText::wrap_lines(&display, text.box_width.max(48.0), measure_line)
+        }
+    };
+
+    let line_count = lines.len().max(1);
+    let total_height = line_count as f32 * line_height;
+    let first_pen_y = match text.v_align {
+        TextVerticalAlign::Top => ascent,
+        TextVerticalAlign::Middle => -total_height * 0.5 + ascent,
+        TextVerticalAlign::Bottom => -total_height + ascent,
+    };
+
+    let box_w = if text.box_mode == TextBoxMode::ParagraphBox {
+        text.box_width.max(48.0)
+    } else {
+        lines
+            .iter()
+            .map(|l| measure_line(l))
+            .fold(0.0_f32, f32::max)
+    };
+
+    let mut lb_min_x = f32::INFINITY;
+    let mut lb_max_x = f32::NEG_INFINITY;
+    let lb_min_y = first_pen_y - ascent;
+    let lb_max_y = lb_min_y + total_height;
+
+    let mut g_min_x = f32::INFINITY;
+    let mut g_min_y = f32::INFINITY;
+    let mut g_max_x = f32::NEG_INFINITY;
+    let mut g_max_y = f32::NEG_INFINITY;
+
+    let mut pen_y = first_pen_y;
+    for line in &lines {
+        let line_width = measure_line(line);
+        let mut pen_x = match text.align {
+            StyledTextAlign::Left | StyledTextAlign::Justify => -box_w * 0.5,
+            StyledTextAlign::Center => -line_width * 0.5,
+            StyledTextAlign::Right => box_w * 0.5 - line_width,
+        };
+        if !line.is_empty() {
+            lb_min_x = lb_min_x.min(pen_x);
+            lb_max_x = lb_max_x.max(pen_x + line_width);
+        }
+        for ch in line.chars() {
+            let gid = font.glyph_id(ch);
+            let glyph = gid.with_scale_and_position(
+                PxScale::from(font_size),
+                ab_glyph::point(pen_x, pen_y),
+            );
+            if let Some(outlined) = font.outline_glyph(glyph) {
+                let b = outlined.px_bounds();
+                if b.max.x > b.min.x && b.max.y > b.min.y {
+                    g_min_x = g_min_x.min(b.min.x);
+                    g_min_y = g_min_y.min(b.min.y);
+                    g_max_x = g_max_x.max(b.max.x);
+                    g_max_y = g_max_y.max(b.max.y);
+                }
+            }
+            let extra_ws = if ch == ' ' { word_sp } else { 0.0 };
+            pen_x += scaled.h_advance(gid) + tracking + extra_ws;
+        }
+        pen_y += line_height;
+    }
+
+    let line_box = if lb_min_x.is_finite() && lb_max_x.is_finite() {
+        TextBoundsRect {
+            x: lb_min_x,
+            y: lb_min_y,
+            width: (lb_max_x - lb_min_x).max(0.0),
+            height: (lb_max_y - lb_min_y).max(0.0),
+        }
+    } else {
+        TextBoundsRect {
+            x: -box_w * 0.5,
+            y: lb_min_y,
+            width: box_w.max(0.0),
+            height: total_height.max(0.0),
+        }
+    };
+
+    let has_glyphs = g_min_x.is_finite() && g_max_x.is_finite();
+    let glyph_bounds = if has_glyphs {
+        TextBoundsRect {
+            x: g_min_x,
+            y: g_min_y,
+            width: (g_max_x - g_min_x).max(0.0),
+            height: (g_max_y - g_min_y).max(0.0),
+        }
+    } else {
+        line_box
+    };
+
+    let line_box_center_offset = [
+        line_box.x + line_box.width * 0.5,
+        line_box.y + line_box.height * 0.5,
+    ];
+    let visual_center_offset = [
+        glyph_bounds.x + glyph_bounds.width * 0.5,
+        glyph_bounds.y + glyph_bounds.height * 0.5,
+    ];
+
+    Ok(TextMetrics {
+        line_box,
+        glyph_bounds,
+        baseline_offset: first_pen_y,
+        visual_center_offset,
+        line_box_center_offset,
+        ascent,
+        descent,
+        line_gap,
+        font_size,
+        line_count,
+        has_content: has_glyphs,
+    })
+}
+
 /// Zero-alpha padding between packed atlas glyph cells so bilinear filtering never bleeds.
 const ATLAS_CELL_PAD: u32 = 2;
 
