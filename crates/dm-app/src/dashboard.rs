@@ -257,9 +257,21 @@ pub fn show_dashboard(
                                         for raw in &ctrl.config.recent_projects {
                                             let path = std::path::PathBuf::from(raw);
                                             let exists = path.is_file();
-                                            let label = path
-                                                .file_stem()
-                                                .and_then(|s| s.to_str())
+                                            let raw_key = raw.trim().to_ascii_lowercase();
+                                            let index_title = ctrl
+                                                .index
+                                                .projects
+                                                .iter()
+                                                .find(|s| {
+                                                    s.file_path
+                                                        .to_string_lossy()
+                                                        .trim()
+                                                        .to_ascii_lowercase()
+                                                        == raw_key
+                                                })
+                                                .map(|s| s.title.as_str());
+                                            let label = index_title
+                                                .or_else(|| path.file_stem().and_then(|s| s.to_str()))
                                                 .unwrap_or(raw.as_str());
                                             let display = if exists {
                                                 label.to_string()
@@ -420,15 +432,20 @@ pub fn show_dashboard(
                     }
                 });
             } else {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    let avail_w = ui.available_width().max(CARD_MIN_W);
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                    // Reserve scrollbar width + safety slack so rows never clip on the right edge.
+                    let avail_w = (ui.available_width() - 16.0).max(CARD_MIN_W);
                     let cols = ((avail_w + CARD_GAP) / (CARD_MIN_W + CARD_GAP))
                         .floor()
                         .max(1.0) as usize;
                     let card_w = ((avail_w - CARD_GAP * (cols.saturating_sub(1)) as f32)
                         / cols as f32)
+                        .floor()
                         .clamp(240.0, CARD_MAX_W);
-                    let inner_w = (card_w - CARD_PAD * 2.0).max(180.0);
+                    // Account for Frame inner_margin (2 * CARD_PAD) + Frame stroke (2 * 1.25px).
+                    let inner_w = (card_w - (CARD_PAD + 2.0) * 2.0).floor().max(180.0);
 
                     for chunk in filtered.chunks(cols) {
                         ui.horizontal_top(|row| {
@@ -465,7 +482,8 @@ pub fn show_dashboard(
                                     .corner_radius(10.0)
                                     .inner_margin(CARD_PAD)
                                     .show(row, |card_ui| {
-                                        card_ui.set_width(inner_w);
+                                        card_ui.set_min_width(inner_w);
+                                        card_ui.set_max_width(inner_w);
                                         card_ui.vertical(|ui| {
                                             ui.spacing_mut().item_spacing.y = 0.0;
 
@@ -551,83 +569,89 @@ pub fn show_dashboard(
 
                                             ui.add_space(10.0);
 
-                                            // BOTTOM: Explicit left-to-right row (zero right_to_left overlap!)
-                                            let open_w = 80.0;
-                                            let icons_w = 26.0 * 3.0 + 4.0 * 2.0; // 3 icon buttons + 2 gaps
-                                            let spacer_w = (inner_w - open_w - icons_w).max(6.0);
-                                            ui.horizontal(|ui| {
-                                                ui.spacing_mut().item_spacing.x = 4.0;
-                                                let mut open_job = egui::text::LayoutJob::default();
-                                                open_job.append(
-                                                    &code::FOLDER_OPEN.to_string(),
-                                                    0.0,
-                                                    egui::TextFormat {
-                                                        font_id: egui::FontId::new(
-                                                            13.5,
-                                                            icons::lucide_family(),
-                                                        ),
-                                                        color: Color32::WHITE,
-                                                        ..Default::default()
-                                                    },
-                                                );
-                                                open_job.append(
-                                                    "  Open",
-                                                    0.0,
-                                                    egui::TextFormat {
-                                                        font_id: egui::FontId::proportional(12.5),
-                                                        color: Color32::WHITE,
-                                                        ..Default::default()
-                                                    },
-                                                );
-                                                if ui
-                                                    .add(
-                                                        egui::Button::new(open_job)
-                                                            .fill(pal.accent_fill)
-                                                            .stroke(Stroke::NONE)
-                                                            .min_size(Vec2::new(open_w, 28.0))
-                                                            .corner_radius(6.0),
-                                                    )
-                                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                                    .on_hover_text("Open project in editor")
-                                                    .clicked()
-                                                {
-                                                    open_id = Some(p.id);
-                                                }
+                                            // BOTTOM: Strictly bounded action row so buttons never expand card width
+                                            let open_w = 78.0;
+                                            ui.allocate_ui_with_layout(
+                                                Vec2::new(inner_w, 28.0),
+                                                Layout::left_to_right(Align::Center),
+                                                |ui| {
+                                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                                    let mut open_job = egui::text::LayoutJob::default();
+                                                    open_job.append(
+                                                        &code::FOLDER_OPEN.to_string(),
+                                                        0.0,
+                                                        egui::TextFormat {
+                                                            font_id: egui::FontId::new(
+                                                                13.5,
+                                                                icons::lucide_family(),
+                                                            ),
+                                                            color: Color32::WHITE,
+                                                            ..Default::default()
+                                                        },
+                                                    );
+                                                    open_job.append(
+                                                        "  Open",
+                                                        0.0,
+                                                        egui::TextFormat {
+                                                            font_id: egui::FontId::proportional(12.5),
+                                                            color: Color32::WHITE,
+                                                            ..Default::default()
+                                                        },
+                                                    );
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(open_job)
+                                                                .fill(pal.accent_fill)
+                                                                .stroke(Stroke::NONE)
+                                                                .min_size(Vec2::new(open_w, 28.0))
+                                                                .corner_radius(6.0),
+                                                        )
+                                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                        .on_hover_text("Open project in editor")
+                                                        .clicked()
+                                                    {
+                                                        open_id = Some(p.id);
+                                                    }
 
-                                                ui.add_space(spacer_w);
-
-                                                if icons::icon_button(
-                                                    ui,
-                                                    code::PENCIL,
-                                                    13.0,
-                                                    "Rename project",
-                                                )
-                                                .clicked()
-                                                {
-                                                    ctrl.rename_target =
-                                                        Some((p.id, p.title.clone()));
-                                                }
-                                                if icons::icon_button(
-                                                    ui,
-                                                    code::COPY,
-                                                    13.0,
-                                                    "Duplicate project",
-                                                )
-                                                .clicked()
-                                                {
-                                                    dup_id = Some(p.id);
-                                                }
-                                                if icons::icon_button(
-                                                    ui,
-                                                    code::TRASH,
-                                                    13.0,
-                                                    "Delete project",
-                                                )
-                                                .clicked()
-                                                {
-                                                    ctrl.delete_confirm = Some(p.id);
-                                                }
-                                            });
+                                                    ui.with_layout(
+                                                        Layout::right_to_left(Align::Center),
+                                                        |ui| {
+                                                            ui.spacing_mut().item_spacing.x = 4.0;
+                                                            if icons::icon_button(
+                                                                ui,
+                                                                code::TRASH,
+                                                                13.0,
+                                                                "Delete project",
+                                                            )
+                                                            .clicked()
+                                                            {
+                                                                ctrl.delete_confirm = Some(p.id);
+                                                            }
+                                                            if icons::icon_button(
+                                                                ui,
+                                                                code::COPY,
+                                                                13.0,
+                                                                "Duplicate project",
+                                                            )
+                                                            .clicked()
+                                                            {
+                                                                dup_id = Some(p.id);
+                                                            }
+                                                            if icons::icon_button(
+                                                                ui,
+                                                                code::PENCIL,
+                                                                13.0,
+                                                                "Rename project",
+                                                            )
+                                                            .clicked()
+                                                            {
+                                                                ctrl.rename_target =
+                                                                    Some((p.id, p.title.clone()));
+                                                            }
+                                                        },
+                                                    );
+                                                },
+                                            );
                                         });
                                     });
                             }
