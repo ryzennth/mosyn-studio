@@ -2,6 +2,18 @@
 
 All notable changes to **Mosyn Studio** are documented in this file.
 
+## [1.4.0] - 2026-12-31
+
+### Added
+- **Real Dashboard Project Thumbnails (`dm-app`):** Automatically renders aspect-correct offscreen preview thumbnails (max side `360px`) into `cache/thumbnails/<id>.png` on save with `mtime`-based texture cache invalidation and wireframe fallback.
+- **Audio Controls & Fade Filters (`dm-core`, `dm-media`, `dm-app`):** Added `fade_in_ms` / `fade_out_ms` fields on `SceneElement`, compact **Audio** controls in the Inspector (Volume `0%..=200%`, Mute toggle, Fade In/Out ms), and FFmpeg `afade=t=in` / `afade=t=out` wiring in audio export filter graphs.
+- **Multi-Keyframe Timeline Selection (`dm-app`):** Added `Shift+Click` multi-keyframe toggle, coordinated drag shifting across selected keyframes on the same layer, and atomic multi-keyframe deletion.
+- **GitHub Actions CI/CD (`.github/workflows/`):** Added `ci.yml` (`windows-latest`: `plugins/registry.json` check, FFmpeg setup, `cargo check` / `cargo test --workspace`) and `release.yml` (automated `v*` tag release build, flat portable `.zip` + `.sha256`, and GitHub Release publishing).
+- **`MosynMCP.exe` Stage 2 Tools (`34 → 38` tools, backwards-compatible):** Added `export_frame_png` (optional straight-alpha transparency), `split_layer` (root & nested groups, `project_ms`/`local_ms`, single Undo), `list_presets`, and `apply_effect_preset` (single Undo with unique `instance_id`s).
+
+### Changed
+- **LRU Video Frame Cache (`dm-media`):** Upgraded `VideoFrameCache::get_or_decode` to true LRU touch-on-hit eviction and increased default `SceneMediaLoader` cache capacity from `24` to `96` frames for smoother MP4 timeline scrubbing.
+
 ## [1.3.1] - 2026-12-30
 
 ### Fixed
