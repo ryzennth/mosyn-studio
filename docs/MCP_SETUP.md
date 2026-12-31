@@ -79,11 +79,12 @@ Add to `.cursor/mcp.json` (workspace or global):
 }
 ```
 
-## Available Tools (26)
+## Available Tools (49)
 
-- **Project:** `create_project`, `open_project`, `save_project`, `get_scene_info`, `list_layers`
+- **Project & Batch:** `create_project`, `open_project`, `save_project`, `update_scene` (incl. bookmarks), `get_scene_info`, `list_layers`, `get_layer`, `batch_ops` (single round-trip, 1× auto-save), `probe_media`, `collect_project_assets`
 - **Template XML:** `import_xml_template`, `export_xml_template`
-- **Layers & Grouping:** `add_layer` (`shape`, `text`, `media`, `audio`, `null`, `camera`), `update_layer`, `delete_layers`, `duplicate_layers`, `reorder_layer`, `group_layers` (`normal`/`mask`/`exclude`), `ungroup_layer`
-- **Animation & Style:** `set_transform`, `set_keyframe`, `remove_keyframe`, `set_text`, `set_fill_or_blend`, `list_fonts`
-- **Effects:** `list_effects`, `add_effect`, `update_effect_param`, `remove_effect`
-- **Render & Export:** `render_preview_frame`, `export_media` (`mp4`, `webm`, `gif`, `png_sequence`, `m4a` — requires `ffmpeg` in `PATH`)
+- **Layers & Grouping:** `add_layer` (`shape`, `text`, `media`, `audio`, `null`, `camera`; auto-probes audio duration), `update_layer` (supports intra-group `parent_id`), `delete_layers` (root & nested), `duplicate_layers` (group-safe ID/parent remapping), `reorder_layer` (root & nested), `split_layer` (root & nested, single Undo), `group_layers` (`normal`/`mask`/`exclude`), `ungroup_layer`
+- **Animation, Camera & Style:** `set_transform` (warns when editing animated properties), `set_camera`, `set_keyframe`, `keyframe_effect_param`, `batch_keyframes` (atomic + single Undo), `get_keyframes`, `remove_keyframe`, `measure_text`, `set_text` (incl. highlight padding/radius & typewriter range), `set_fill_or_blend` (incl. `media_fill_mode`), `set_audio` (`gain`/`muted`/`fade_in_ms`/`fade_out_ms`), `set_edge_style` (`stroke`/`drop_shadow`/`glow`), `set_gradient`, `set_shape_params`, `list_fonts`
+- **Effects & Presets:** `list_effects` (with param min/max/default/unit/animatable), `add_effect` (strict param name validation), `update_effect_param`, `remove_effect`, `list_presets`, `apply_effect_preset`, `save_preset`, `delete_preset`
+- **History:** `undo`, `redo`
+- **Render & Export:** `render_preview_frame` (optional `return_image`), `render_filmstrip` (contact sheet up to 16 timestamps, optional `return_image`), `export_frame_png` (optional straight-alpha `transparent` & `return_image`), `export_media` (`mp4`, `webm`, `gif`, `png_sequence`, `m4a` — requires `ffmpeg` in `PATH`)

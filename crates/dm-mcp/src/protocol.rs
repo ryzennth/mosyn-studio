@@ -2,7 +2,7 @@
 
 use serde_json::{json, Value};
 
-/// Returns the JSON array of all 38 MCP tool definitions exposed by `MosynMCP`.
+/// Returns the JSON array of all 49 MCP tool definitions exposed by `MosynMCP`.
 pub fn tool_definitions() -> Value {
     Value::Array(vec![
         // --- Project ---
@@ -92,8 +92,86 @@ pub fn tool_definitions() -> Value {
         }),
         // --- Layers & Grouping ---
         json!({
+            "name": "update_scene",
+            "description": "Update active scene metadata (title, dimensions, fps, duration_ms, auto_duration, background, thumbnail_time_ms) and manage timeline bookmarks.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string" },
+                    "width": { "type": "integer", "minimum": 64, "maximum": 7680 },
+                    "height": { "type": "integer", "minimum": 64, "maximum": 4320 },
+                    "export_width": { "type": "integer", "minimum": 64, "maximum": 7680 },
+                    "export_height": { "type": "integer", "minimum": 64, "maximum": 4320 },
+                    "fps": { "type": "number", "minimum": 1, "maximum": 240 },
+                    "duration_ms": { "type": "integer", "minimum": 100, "maximum": 86400000 },
+                    "auto_duration": { "type": "boolean" },
+                    "background": { "type": "string", "description": "Background color (#RRGGBB, #RRGGBBAA, or rgba(r,g,b,a))." },
+                    "thumbnail_time_ms": { "type": "integer", "minimum": 0 },
+                    "add_bookmarks": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "time_ms": { "type": "integer", "minimum": 0 },
+                                "label": { "type": "string" }
+                            },
+                            "required": ["time_ms", "label"]
+                        }
+                    },
+                    "remove_bookmark_times": { "type": "array", "items": { "type": "integer" } },
+                    "clear_bookmarks": { "type": "boolean" }
+                }
+            }
+        }),
+        json!({
+            "name": "get_layer",
+            "description": "Return a detailed snapshot of a single layer (root or nested group) including transform (+ animation flags), fill/gradient/media, edge styles, shape params, text, audio, camera, and effects with current parameter values.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "layer_id": { "type": "integer" }
+                },
+                "required": ["layer_id"]
+            }
+        }),
+        json!({
+            "name": "batch_ops",
+            "description": "Execute multiple MCP tool calls sequentially in a single round-trip while deferring auto-save to once at the end for maximum speed. Nested batch_ops calls are rejected.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "ops": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 200,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "tool": { "type": "string", "description": "MCP tool name to execute." },
+                                "args": { "type": "object", "description": "Arguments object passed to that tool." }
+                            },
+                            "required": ["tool"]
+                        }
+                    },
+                    "stop_on_error": { "type": "boolean", "default": true }
+                },
+                "required": ["ops"]
+            }
+        }),
+        json!({
+            "name": "probe_media",
+            "description": "Inspect media/audio metadata (width, height, duration_ms, fps, codecs, sample_rate, has_video, has_audio) before importing onto the timeline.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Path to video, image, or audio file." }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
             "name": "add_layer",
-            "description": "Add a layer (shape, text, media, audio, null, camera) at the top (frontmost) or specified Z-order index.",
+            "description": "Add a layer (shape, text, media, audio, null, camera) at the top (frontmost) or specified Z-order index. Audio layers are automatically probed for duration when end_ms is omitted.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -102,6 +180,10 @@ pub fn tool_definitions() -> Value {
                     "shape_kind": { "type": "string", "description": "LiveShapeKind for shape layers (e.g. rect, round_rect, circle, ellipse, star, arrow, ...)." },
                     "text": { "type": "string", "description": "Initial text content for text layers." },
                     "media_path": { "type": "string", "description": "Source media/audio file path for media or audio layers." },
+                    "media_fill_mode": { "type": "string", "enum": ["stretch", "fit", "fill"], "description": "Crop/scaling mode for media fills (default: fill)." },
+                    "gain": { "type": "number", "minimum": 0, "maximum": 4, "description": "Initial audio gain (default: 1.0)." },
+                    "fade_in_ms": { "type": "integer", "minimum": 0, "description": "Initial audio fade-in duration in ms." },
+                    "fade_out_ms": { "type": "integer", "minimum": 0, "description": "Initial audio fade-out duration in ms." },
                     "start_ms": { "type": "integer", "default": 0 },
                     "end_ms": { "type": "integer" },
                     "index": { "type": "integer", "minimum": 0, "description": "Insert index (0 = frontmost). Defaults to 0." }
@@ -365,23 +447,137 @@ pub fn tool_definitions() -> Value {
                     "word_spacing": { "type": "number" },
                     "bg_highlight_enabled": { "type": "boolean" },
                     "bg_highlight_color": { "type": "string" },
+                    "bg_highlight_pad_x": { "type": "number", "minimum": 0 },
+                    "bg_highlight_pad_y": { "type": "number", "minimum": 0 },
+                    "bg_highlight_radius": { "type": "number", "minimum": 0 },
                     "typewriter_enabled": { "type": "boolean" },
-                    "typewriter_unit": { "type": "string", "enum": ["character", "word"] }
+                    "typewriter_unit": { "type": "string", "enum": ["character", "word"] },
+                    "typewriter_start": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "typewriter_end": { "type": "number", "minimum": 0, "maximum": 1 }
                 },
                 "required": ["layer_id"]
             }
         }),
         json!({
             "name": "set_fill_or_blend",
-            "description": "Set fill type/color/gradient and blending mode (29 modes) or clipping mask on a layer. For text layers with fill_type=color, fill_color overrides and syncs text color; use this tool when switching away from gradient/media fills.",
+            "description": "Set fill type/color/media crop mode and blending mode (29 modes) or clipping mask on a layer. For text layers with fill_type=color, fill_color overrides and syncs text color; use this tool when switching away from gradient/media fills.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "layer_id": { "type": "integer" },
                     "fill_type": { "type": "string", "enum": ["none", "color", "media", "gradient", "intrinsic"] },
                     "fill_color": { "type": "string" },
+                    "media_fill_mode": { "type": "string", "enum": ["stretch", "fit", "fill"] },
                     "blending_mode": { "type": "string" },
                     "clipping_mask": { "type": "boolean" }
+                },
+                "required": ["layer_id"]
+            }
+        }),
+        json!({
+            "name": "set_audio",
+            "description": "Configure audio gain (or mute), fade_in_ms, fade_out_ms, in_ms, out_ms, and loop_media on an audio or media layer in one undo step.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "layer_id": { "type": "integer" },
+                    "gain": { "type": "number", "minimum": 0, "maximum": 4 },
+                    "muted": { "type": "boolean", "description": "When true sets gain=0; when false restores gain=1 if currently silent." },
+                    "fade_in_ms": { "type": "integer", "minimum": 0 },
+                    "fade_out_ms": { "type": "integer", "minimum": 0 },
+                    "in_ms": { "type": "integer", "minimum": 0 },
+                    "out_ms": { "type": "integer", "minimum": 0 },
+                    "loop_media": { "type": "boolean" }
+                },
+                "required": ["layer_id"]
+            }
+        }),
+        json!({
+            "name": "set_edge_style",
+            "description": "Configure stroke, drop_shadow, and/or glow edge decorations on a layer in one undo step.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "layer_id": { "type": "integer" },
+                    "stroke": {
+                        "type": ["object", "null"],
+                        "properties": {
+                            "enabled": { "type": "boolean" },
+                            "color": { "type": "string" },
+                            "alpha": { "type": "number", "minimum": 0, "maximum": 1 },
+                            "size": { "type": "number", "minimum": 0 },
+                            "hardness": { "type": "number", "minimum": 0, "maximum": 1 },
+                            "offset": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                            "direction": { "type": "string", "enum": ["inner", "center", "outer"] },
+                            "cap": { "type": "string", "enum": ["butt", "round", "square"] },
+                            "join": { "type": "string", "enum": ["miter", "round", "bevel"] }
+                        }
+                    },
+                    "drop_shadow": {
+                        "type": ["object", "null"],
+                        "properties": {
+                            "enabled": { "type": "boolean" },
+                            "color": { "type": "string" },
+                            "alpha": { "type": "number", "minimum": 0, "maximum": 1 },
+                            "size": { "type": "number", "minimum": 0 },
+                            "hardness": { "type": "number", "minimum": 0, "maximum": 1 },
+                            "offset": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }
+                        }
+                    },
+                    "glow": {
+                        "type": ["object", "null"],
+                        "properties": {
+                            "enabled": { "type": "boolean" },
+                            "color": { "type": "string" },
+                            "alpha": { "type": "number", "minimum": 0, "maximum": 1 },
+                            "size": { "type": "number", "minimum": 0 },
+                            "hardness": { "type": "number", "minimum": 0, "maximum": 1 }
+                        }
+                    }
+                },
+                "required": ["layer_id"]
+            }
+        }),
+        json!({
+            "name": "set_gradient",
+            "description": "Configure gradient fill (linear, radial, or sweep) with start/end points and color stops on a layer. Automatically sets fill_type='gradient' unless activate=false.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "layer_id": { "type": "integer" },
+                    "gradient_type": { "type": "string", "enum": ["linear", "radial", "sweep"], "default": "linear" },
+                    "start": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                    "end": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                    "stops": {
+                        "type": "array",
+                        "minItems": 2,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "offset": { "type": "number", "minimum": 0, "maximum": 1 },
+                                "color": { "type": "string" }
+                            },
+                            "required": ["offset", "color"]
+                        }
+                    },
+                    "activate": { "type": "boolean", "default": true }
+                },
+                "required": ["layer_id"]
+            }
+        }),
+        json!({
+            "name": "set_shape_params",
+            "description": "Set LiveShape kind and/or parametric values (e.g. radius, sides, points, inner_radius, start_angle, sweep_angle, thickness, skew, shaft_height, head_len) on a shape layer.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "layer_id": { "type": "integer" },
+                    "shape_kind": { "type": "string" },
+                    "params": {
+                        "type": "object",
+                        "additionalProperties": { "type": "number" }
+                    },
+                    "replace": { "type": "boolean", "default": false, "description": "When true, clears existing shape params before applying new ones." }
                 },
                 "required": ["layer_id"]
             }
@@ -485,7 +681,7 @@ pub fn tool_definitions() -> Value {
         // --- Render & Export ---
         json!({
             "name": "render_preview_frame",
-            "description": "Render a single preview PNG frame at time_ms using headless OffscreenRenderer so an agent can inspect the visual output.",
+            "description": "Render a single preview PNG frame at time_ms using headless OffscreenRenderer so an agent can inspect the visual output. Set return_image=true to include an inline base64 PNG image content block.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -493,9 +689,28 @@ pub fn tool_definitions() -> Value {
                     "output_path": { "type": "string", "description": "Destination .png file path." },
                     "width": { "type": "integer", "minimum": 16, "maximum": 3840 },
                     "height": { "type": "integer", "minimum": 16, "maximum": 2160 },
+                    "return_image": { "type": "boolean", "default": false },
                     "overwrite": { "type": "boolean", "default": false }
                 },
                 "required": ["output_path"]
+            }
+        }),
+        json!({
+            "name": "render_filmstrip",
+            "description": "Render up to 16 timestamps into a single tiled PNG contact sheet so an agent can visually verify an entire animation in one call.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "output_path": { "type": "string", "description": "Destination .png file path." },
+                    "times_ms": { "type": "array", "items": { "type": "number", "minimum": 0 }, "minItems": 1, "maxItems": 16 },
+                    "cols": { "type": "integer", "minimum": 1, "maximum": 8 },
+                    "cell_width": { "type": "integer", "minimum": 32, "maximum": 1280, "default": 320 },
+                    "cell_height": { "type": "integer", "minimum": 32, "maximum": 720, "default": 180 },
+                    "transparent": { "type": "boolean", "default": false },
+                    "return_image": { "type": "boolean", "default": false },
+                    "overwrite": { "type": "boolean", "default": false }
+                },
+                "required": ["output_path", "times_ms"]
             }
         }),
         json!({
@@ -509,6 +724,7 @@ pub fn tool_definitions() -> Value {
                     "width": { "type": "integer", "minimum": 16, "maximum": 3840 },
                     "height": { "type": "integer", "minimum": 16, "maximum": 2160 },
                     "transparent": { "type": "boolean", "default": false, "description": "Ignore scene background and export with straight alpha transparency." },
+                    "return_image": { "type": "boolean", "default": false },
                     "overwrite": { "type": "boolean", "default": false }
                 },
                 "required": ["output_path"]
@@ -550,6 +766,34 @@ pub fn tool_definitions() -> Value {
                     "dir": { "type": "string", "description": "Optional custom presets directory when looking up by preset_id or name." }
                 },
                 "required": ["layer_id"]
+            }
+        }),
+        json!({
+            "name": "save_preset",
+            "description": "Save a layer's current effect stack as a reusable JSON effect preset.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "layer_id": { "type": "integer" },
+                    "name": { "type": "string" },
+                    "preset_id": { "type": "string", "description": "Optional preset id slug (defaults to slugified name)." },
+                    "dir": { "type": "string", "description": "Optional custom presets directory." },
+                    "overwrite": { "type": "boolean", "default": false }
+                },
+                "required": ["layer_id", "name"]
+            }
+        }),
+        json!({
+            "name": "delete_preset",
+            "description": "Delete a saved JSON effect preset by preset_id, name, or explicit path.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "preset_id": { "type": "string" },
+                    "name": { "type": "string" },
+                    "path": { "type": "string" },
+                    "dir": { "type": "string" }
+                }
             }
         }),
         json!({

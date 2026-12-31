@@ -42,13 +42,17 @@ fn mcp_full_lifecycle_create_edit_animate_effect_xml_and_render() {
         json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
     );
     let tools = tools_resp["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 38, "expected 38 MCP tools (34 prior + 4 Stage 2 tools)");
+    assert_eq!(tools.len(), 49, "expected 49 MCP tools (38 prior + 11 Stage 3 tools)");
     for expected in [
         "create_project",
         "open_project",
         "save_project",
+        "update_scene",
         "get_scene_info",
         "list_layers",
+        "get_layer",
+        "batch_ops",
+        "probe_media",
         "import_xml_template",
         "export_xml_template",
         "add_layer",
@@ -68,6 +72,10 @@ fn mcp_full_lifecycle_create_edit_animate_effect_xml_and_render() {
         "measure_text",
         "set_text",
         "set_fill_or_blend",
+        "set_audio",
+        "set_edge_style",
+        "set_gradient",
+        "set_shape_params",
         "list_fonts",
         "list_effects",
         "add_effect",
@@ -77,10 +85,13 @@ fn mcp_full_lifecycle_create_edit_animate_effect_xml_and_render() {
         "redo",
         "collect_project_assets",
         "render_preview_frame",
+        "render_filmstrip",
         "export_frame_png",
         "split_layer",
         "list_presets",
         "apply_effect_preset",
+        "save_preset",
+        "delete_preset",
         "export_media",
     ] {
         assert!(
@@ -1615,4 +1626,302 @@ fn mcp_stage2_export_frame_png_split_layer_and_presets() {
     assert_eq!(ap_json["applied_count"], 2);
     assert_eq!(ap_json["applied_effects"][0]["instance_id"], 1);
     assert_eq!(ap_json["applied_effects"][1]["instance_id"], 2);
+}
+
+#[test]
+fn mcp_stage3_fixes_and_power_tools() {
+    let dir = TempDir::new().unwrap();
+    let policy = PathPolicy::confined_to(dir.path()).unwrap();
+    let mut server = McpServer::new(policy);
+
+    let bundle_path = dir.path().join("stage3.dmproj");
+    let created = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "create_project", "arguments": {
+                "title": "Stage 3 Demo", "width": 320, "height": 180, "fps": 30,
+                "duration_ms": 3000, "background": "#101828FF",
+                "save_path": bundle_path.display().to_string(),
+                "overwrite": true
+            }}
+        }),
+    );
+    assert_eq!(created["result"]["isError"], false);
+
+    // 1. update_scene + bookmarks
+    let upd = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "update_scene", "arguments": {
+                "title": "Stage 3 Updated", "fps": 60, "duration_ms": 4000,
+                "background": "#201030FF",
+                "add_bookmarks": [{ "time_ms": 500, "label": "Drop" }, { "time_ms": 2000, "label": "Outro" }],
+                "remove_bookmark_times": [2000]
+            }}
+        }),
+    );
+    assert_eq!(upd["result"]["isError"], false, "{upd}");
+    let upd_json: Value = serde_json::from_str(upd["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(upd_json["title"], "Stage 3 Updated");
+    assert_eq!(upd_json["fps"], 60.0);
+    assert_eq!(upd_json["bookmarks"].as_array().unwrap().len(), 1);
+    assert_eq!(upd_json["bookmarks"][0]["label"], "Drop");
+
+    // 2. batch_ops builds shape + text + gradient + edge style + shape params in 1 call (1x auto_save)
+    let batch = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": { "name": "batch_ops", "arguments": {
+                "ops": [
+                    { "tool": "add_layer", "args": { "layer_type": "shape", "label": "Hero Star", "shape_kind": "star" } },
+                    { "tool": "add_layer", "args": { "layer_type": "text", "label": "Title", "text": "HELLO" } }
+                ]
+            }}
+        }),
+    );
+    assert_eq!(batch["result"]["isError"], false, "{batch}");
+    let batch_json: Value = serde_json::from_str(batch["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(batch_json["ok_count"], 2);
+    assert_eq!(batch_json["auto_saved"], true);
+    let star_id = batch_json["results"][0]["result"]["id"].as_u64().unwrap();
+    let text_id = batch_json["results"][1]["result"]["id"].as_u64().unwrap();
+
+    // Nested batch_ops must be rejected
+    let nested_b = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": { "name": "batch_ops", "arguments": {
+                "ops": [{ "tool": "batch_ops", "args": { "ops": [] } }]
+            }}
+        }),
+    );
+    let nb_json: Value = serde_json::from_str(nested_b["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(nb_json["error_count"], 1);
+
+    // 3. set_shape_params + set_gradient + set_edge_style + set_audio + set_text extended fields
+    assert_eq!(call_json(&mut server, json!({
+        "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+        "params": { "name": "set_shape_params", "arguments": {
+            "layer_id": star_id, "shape_kind": "star", "params": { "points": 6, "inner_radius": 0.42 }
+        }}
+    }))["result"]["isError"], false);
+
+    assert_eq!(call_json(&mut server, json!({
+        "jsonrpc": "2.0", "id": 6, "method": "tools/call",
+        "params": { "name": "set_gradient", "arguments": {
+            "layer_id": star_id, "gradient_type": "radial",
+            "start": [0.0, 0.0], "end": [0.6, 0.6],
+            "stops": [{ "offset": 0.0, "color": "#FF6600FF" }, { "offset": 1.0, "color": "#6600FFFF" }]
+        }}
+    }))["result"]["isError"], false);
+
+    assert_eq!(call_json(&mut server, json!({
+        "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+        "params": { "name": "set_edge_style", "arguments": {
+            "layer_id": star_id,
+            "stroke": { "enabled": true, "color": "#FFFFFFFF", "size": 3.0 },
+            "drop_shadow": { "enabled": true, "color": "#000000FF", "size": 12.0, "offset": [2.0, 4.0] },
+            "glow": { "enabled": true, "color": "#00FFFFFF", "size": 18.0 }
+        }}
+    }))["result"]["isError"], false);
+
+    assert_eq!(call_json(&mut server, json!({
+        "jsonrpc": "2.0", "id": 8, "method": "tools/call",
+        "params": { "name": "set_audio", "arguments": {
+            "layer_id": star_id, "gain": 0.75, "fade_in_ms": 200, "fade_out_ms": 350
+        }}
+    }))["result"]["isError"], false);
+
+    assert_eq!(call_json(&mut server, json!({
+        "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+        "params": { "name": "set_text", "arguments": {
+            "layer_id": text_id, "bg_highlight_enabled": true,
+            "bg_highlight_pad_x": 30, "bg_highlight_pad_y": 14, "bg_highlight_radius": 8,
+            "typewriter_enabled": true, "typewriter_start": 0.1, "typewriter_end": 0.8
+        }}
+    }))["result"]["isError"], false);
+
+    // 4. get_layer returns complete snapshot
+    let gl = call_json(&mut server, json!({
+        "jsonrpc": "2.0", "id": 10, "method": "tools/call",
+        "params": { "name": "get_layer", "arguments": { "layer_id": star_id } }
+    }));
+    assert_eq!(gl["result"]["isError"], false, "{gl}");
+    let gl_json: Value = serde_json::from_str(gl["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(gl_json["shape"]["params"]["points"], 6.0);
+    assert_eq!(gl_json["fill"]["type"], "gradient");
+    assert_eq!(gl_json["edge_style"]["stroke"]["size"], 3.0);
+    assert_eq!(gl_json["edge_style"]["drop_shadow"]["size"], 12.0);
+    assert_eq!(gl_json["edge_style"]["borders"].as_array().unwrap().len(), 1);
+    assert_eq!(gl_json["audio"]["fade_in_ms"], 200);
+    assert_eq!(gl_json["audio"]["fade_out_ms"], 350);
+
+    // 5. add_effect rejects typo/unknown param name loudly
+    let bad_fx = call_json(&mut server, json!({
+        "jsonrpc": "2.0", "id": 11, "method": "tools/call",
+        "params": { "name": "add_effect", "arguments": {
+            "layer_id": star_id, "effect_id": "blur_gaussian", "params": { "not_a_real_param": 99 }
+        }}
+    }));
+    assert_eq!(bad_fx["result"]["isError"], true);
+    let bad_fx_text = bad_fx["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(bad_fx_text.contains("not_a_real_param"), "{bad_fx_text}");
+    assert!(bad_fx_text.contains("Valid params:"), "{bad_fx_text}");
+
+    // Add valid effect + save_preset + list_presets + delete_preset
+    assert_eq!(call_json(&mut server, json!({
+        "jsonrpc": "2.0", "id": 12, "method": "tools/call",
+        "params": { "name": "add_effect", "arguments": {
+            "layer_id": star_id, "effect_id": "blur_gaussian", "params": { "radius": 6.0 }
+        }}
+    }))["result"]["isError"], false);
+
+    let pdir = dir.path().join("presets3");
+    let sp = call_json(&mut server, json!({
+        "jsonrpc": "2.0", "id": 13, "method": "tools/call",
+        "params": { "name": "save_preset", "arguments": {
+            "layer_id": star_id, "name": "Soft Halo", "dir": pdir.display().to_string()
+        }}
+    }));
+    assert_eq!(sp["result"]["isError"], false, "{sp}");
+    let dp = call_json(&mut server, json!({
+        "jsonrpc": "2.0", "id": 14, "method": "tools/call",
+        "params": { "name": "delete_preset", "arguments": {
+            "preset_id": "soft_halo", "dir": pdir.display().to_string()
+        }}
+    }));
+    assert_eq!(dp["result"]["isError"], false, "{dp}");
+
+    // 6. set_transform warns when property already has keyframes
+    call_json(&mut server, json!({
+        "jsonrpc": "2.0", "id": 15, "method": "tools/call",
+        "params": { "name": "set_keyframe", "arguments": {
+            "layer_id": star_id, "property": "rotation", "time_ms": 500, "value": 90.0
+        }}
+    }));
+    let tr_warn = call_json(&mut server, json!({
+        "jsonrpc": "2.0", "id": 16, "method": "tools/call",
+        "params": { "name": "set_transform", "arguments": {
+            "layer_id": star_id, "rotation": 15.0
+        }}
+    }));
+    let tr_json: Value = serde_json::from_str(tr_warn["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(tr_json["animated_warning"].as_array().unwrap().contains(&json!("rotation")));
+
+    // 7. Group-safe duplicate_layers remaps child IDs & parent pointers + nested reorder & delete
+    let grp = call_json(&mut server, json!({
+        "jsonrpc": "2.0", "id": 17, "method": "tools/call",
+        "params": { "name": "group_layers", "arguments": {
+            "layer_ids": [star_id, text_id], "mode": "normal", "label": "Card"
+        }}
+    }));
+    let grp_id = serde_json::from_str::<Value>(grp["result"]["content"][0]["text"].as_str().unwrap())
+        .unwrap()["group_id"].as_u64().unwrap();
+    assert_eq!(call_json(&mut server, json!({
+        "jsonrpc": "2.0", "id": 18, "method": "tools/call",
+        "params": { "name": "update_layer", "arguments": { "layer_id": text_id, "parent_id": star_id } }
+    }))["result"]["isError"], false);
+
+    let dup = call_json(&mut server, json!({
+        "jsonrpc": "2.0", "id": 19, "method": "tools/call",
+        "params": { "name": "duplicate_layers", "arguments": { "layer_ids": [grp_id] } }
+    }));
+    assert_eq!(dup["result"]["isError"], false, "{dup}");
+    let dup_json: Value = serde_json::from_str(dup["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let dup_gid = dup_json["duplicated_ids"][0].as_u64().unwrap();
+    assert_eq!(dup_json["mapping"][0]["remapped_children"], 2);
+
+    let orig_g = call_json(&mut server, json!({
+        "jsonrpc": "2.0", "id": 20, "method": "tools/call",
+        "params": { "name": "get_layer", "arguments": { "layer_id": grp_id } }
+    }));
+    let copy_g = call_json(&mut server, json!({
+        "jsonrpc": "2.0", "id": 21, "method": "tools/call",
+        "params": { "name": "get_layer", "arguments": { "layer_id": dup_gid } }
+    }));
+    let orig_children: Vec<u64> = serde_json::from_str::<Value>(orig_g["result"]["content"][0]["text"].as_str().unwrap())
+        .unwrap()["children_ids"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    let copy_children: Vec<u64> = serde_json::from_str::<Value>(copy_g["result"]["content"][0]["text"].as_str().unwrap())
+        .unwrap()["children_ids"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    for cid in &copy_children {
+        assert!(!orig_children.contains(cid), "cloned child ID {cid} collided with original group!");
+    }
+    // Verify nested parent pointer was remapped inside the duplicate group.
+    let copy_child0 = serde_json::from_str::<Value>(call_json(&mut server, json!({
+        "jsonrpc": "2.0", "id": 22, "method": "tools/call",
+        "params": { "name": "get_layer", "arguments": { "layer_id": copy_children[0] } }
+    }))["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let copy_child1 = serde_json::from_str::<Value>(call_json(&mut server, json!({
+        "jsonrpc": "2.0", "id": 23, "method": "tools/call",
+        "params": { "name": "get_layer", "arguments": { "layer_id": copy_children[1] } }
+    }))["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let parent_opt = copy_child0["parent"].as_u64().or_else(|| copy_child1["parent"].as_u64());
+    assert!(parent_opt.is_some_and(|p| copy_children.contains(&p)),
+        "expected internal parent pointer to be remapped to a cloned sibling id");
+
+    // Reorder and delete inside nested group.
+    assert_eq!(call_json(&mut server, json!({
+        "jsonrpc": "2.0", "id": 24, "method": "tools/call",
+        "params": { "name": "reorder_layer", "arguments": { "layer_id": copy_children[0], "to_index": 1 } }
+    }))["result"]["isError"], false);
+    assert_eq!(call_json(&mut server, json!({
+        "jsonrpc": "2.0", "id": 25, "method": "tools/call",
+        "params": { "name": "delete_layers", "arguments": { "layer_ids": [copy_children[0]] } }
+    }))["result"]["isError"], false);
+
+    // 8. render_filmstrip (2x2 contact sheet + inline base64 PNG image block)
+    let sheet_path = dir.path().join("filmstrip.png");
+    let fs_resp = call_json(&mut server, json!({
+        "jsonrpc": "2.0", "id": 26, "method": "tools/call",
+        "params": { "name": "render_filmstrip", "arguments": {
+            "output_path": sheet_path.display().to_string(),
+            "times_ms": [0, 300, 600, 900],
+            "cols": 2, "cell_width": 80, "cell_height": 45,
+            "return_image": true, "overwrite": true
+        }}
+    }));
+    assert_eq!(fs_resp["result"]["isError"], false, "{fs_resp}");
+    let contents = fs_resp["result"]["content"].as_array().unwrap();
+    assert_eq!(contents.len(), 2, "expected text + inline image content blocks");
+    assert_eq!(contents[1]["type"], "image");
+    assert_eq!(contents[1]["mimeType"], "image/png");
+    assert!(!contents[1]["data"].as_str().unwrap().is_empty());
+    let (sw, sh, _) = read_png_rgba_and_dims(&sheet_path);
+    assert_eq!((sw, sh), (160, 90));
+
+    // 9. probe_media + add_layer(audio) auto-duration (when FFmpeg available)
+    if dm_media::ffmpeg_available() && dm_media::ffprobe_available() {
+        let wav = dir.path().join("beep.wav");
+        let st = dm_media::hidden_command("ffmpeg")
+            .arg("-y").arg("-v").arg("error")
+            .arg("-f").arg("lavfi").arg("-i").arg("sine=frequency=440:duration=1.2:sample_rate=16000")
+            .arg(&wav)
+            .status().unwrap();
+        assert!(st.success());
+
+        let pm = call_json(&mut server, json!({
+            "jsonrpc": "2.0", "id": 27, "method": "tools/call",
+            "params": { "name": "probe_media", "arguments": { "path": wav.display().to_string() } }
+        }));
+        assert_eq!(pm["result"]["isError"], false, "{pm}");
+        let pm_json: Value = serde_json::from_str(pm["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(pm_json["has_audio"], true);
+        assert!(pm_json["duration_ms"].as_i64().unwrap() >= 1100);
+
+        let aa = call_json(&mut server, json!({
+            "jsonrpc": "2.0", "id": 28, "method": "tools/call",
+            "params": { "name": "add_layer", "arguments": {
+                "layer_type": "audio", "label": "Beep", "media_path": wav.display().to_string(),
+                "start_ms": 500, "gain": 0.5, "fade_in_ms": 100, "fade_out_ms": 150
+            }}
+        }));
+        assert_eq!(aa["result"]["isError"], false, "{aa}");
+        let aa_json: Value = serde_json::from_str(aa["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let end_ms = aa_json["end_ms"].as_i64().unwrap();
+        assert!((1600..=1800).contains(&end_ms), "expected auto-probed end_ms ~1700, got {end_ms}");
+    }
 }

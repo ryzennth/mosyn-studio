@@ -8,11 +8,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use dm_core::{
     AddElementCommand, BatchAddCommand, BatchRemoveCommand, BatchReplaceCommand, BlendingMode,
-    CameraProperties, CameraType, Color, Command, CoreError, Easing, EffectCategory,
-    EffectParamValue, EffectRef, ElementId, ElementTag, FillType, GroupElementsCommand, GroupMode,
-    Keyable, Keyframe, LiveShapeKind, LiveShapeRef, MediaInfo, ParamControl, Quat,
-    ReorderElementCommand, Scene, SceneElement, SceneElementType, SliderType, StyledText,
-    StyledTextAlign, TextBoxMode, TextCaseTransform, TextVerticalAlign, TypewriterUnit, UndoStack,
+    CameraProperties, CameraType, Color, Command, CoreError, Easing, EdgeDecoration,
+    EdgeDecorationDirection, EdgeDecorationType, EffectCategory, EffectParamValue, EffectPreset,
+    EffectRef, ElementId, ElementTag, FillType, GradientStop, GradientType,
+    GroupElementsCommand, GroupMode, Keyable, Keyframe, LiveShapeKind, LiveShapeRef, MediaInfo,
+    ParamControl, Quat, ReorderElementCommand, Scene, SceneBookmark, SceneElement,
+    SceneElementType, SliderType, StrokeCap, StrokeJoin, StyledText, StyledTextAlign,
+    TextBoxMode, TextCaseTransform, TextVerticalAlign, TextureCropMode, TypewriterUnit, UndoStack,
     UngroupElementCommand, Vec2, Vec3, Vec4,
 };
 use dm_media::{
@@ -23,8 +25,8 @@ use dm_render::{measure_text_metrics, OffscreenRenderer};
 use dm_storage::{
     collect_assets_into_dir, collect_bundled_fonts, default_projects_dir, export_scene_to_xml,
     import_scene_from_xml, list_effect_presets, load_bundle, load_effect_preset, load_xml_template,
-    restore_bundled_fonts, save_bundle, save_xml_template, AppConfig, AppPaths, EffectRegistry,
-    FontManager, BUNDLED_FONTS_PREFIX,
+    restore_bundled_fonts, save_bundle, save_effect_preset, save_xml_template, AppConfig, AppPaths,
+    EffectRegistry, FontManager, BUNDLED_FONTS_PREFIX,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -47,6 +49,9 @@ pub struct McpServer {
     media_loader: SceneMediaLoader,
     policy: PathPolicy,
     auto_save: bool,
+    suppress_auto_save: bool,
+    fonts_dirty: bool,
+    pending_image_b64: Option<String>,
     default_projects_dir_override: Option<PathBuf>,
 }
 
@@ -66,6 +71,9 @@ impl McpServer {
             media_loader: SceneMediaLoader::default(),
             policy,
             auto_save,
+            suppress_auto_save: false,
+            fonts_dirty: true,
+            pending_image_b64: None,
             default_projects_dir_override: None,
         }
     }
@@ -209,19 +217,29 @@ impl McpServer {
                     .get("arguments")
                     .cloned()
                     .unwrap_or_else(|| json!({}));
+                self.pending_image_b64 = None;
                 match self.dispatch_tool(tool_name, &args) {
                     Ok(payload) => {
                         let text = serde_json::to_string_pretty(&payload)
                             .unwrap_or_else(|_| payload.to_string());
+                        let mut content = vec![json!({ "type": "text", "text": text })];
+                        if let Some(img_b64) = self.pending_image_b64.take() {
+                            content.push(json!({
+                                "type": "image",
+                                "data": img_b64,
+                                "mimeType": "image/png"
+                            }));
+                        }
                         Some(jsonrpc_ok(
                             id,
                             json!({
-                                "content": [{ "type": "text", "text": text }],
+                                "content": content,
                                 "isError": false
                             }),
                         ))
                     }
                     Err(err) => {
+                        self.pending_image_b64 = None;
                         eprintln!("[mosyn-mcp] tool '{tool_name}' error: {err}");
                         Some(jsonrpc_ok(
                             id,
@@ -244,7 +262,8 @@ impl McpServer {
     pub fn dispatch_tool(&mut self, name: &str, args: &Value) -> Result<Value, McpError> {
         let is_mutation = matches!(
             name,
-            "add_layer"
+            "update_scene"
+                | "add_layer"
                 | "update_layer"
                 | "delete_layers"
                 | "duplicate_layers"
@@ -259,6 +278,10 @@ impl McpServer {
                 | "remove_keyframe"
                 | "set_text"
                 | "set_fill_or_blend"
+                | "set_audio"
+                | "set_edge_style"
+                | "set_gradient"
+                | "set_shape_params"
                 | "add_effect"
                 | "update_effect_param"
                 | "remove_effect"
@@ -267,14 +290,22 @@ impl McpServer {
                 | "undo"
                 | "redo"
         );
+        let touches_fonts = matches!(
+            name,
+            "add_layer" | "set_text" | "import_xml_template" | "duplicate_layers" | "group_layers" | "ungroup_layer" | "undo" | "redo"
+        );
 
         let mut result = match name {
             // Project
             "create_project" => self.tool_create_project(args),
             "open_project" => self.tool_open_project(args),
             "save_project" => self.tool_save_project(args),
+            "update_scene" => self.tool_update_scene(args),
             "get_scene_info" => self.tool_get_scene_info(),
             "list_layers" => self.tool_list_layers(args),
+            "get_layer" => self.tool_get_layer(args),
+            "batch_ops" => self.tool_batch_ops(args),
+            "probe_media" => self.tool_probe_media(args),
             // XML Templates
             "import_xml_template" => self.tool_import_xml_template(args),
             "export_xml_template" => self.tool_export_xml_template(args),
@@ -297,6 +328,10 @@ impl McpServer {
             "measure_text" => self.tool_measure_text(args),
             "set_text" => self.tool_set_text(args),
             "set_fill_or_blend" => self.tool_set_fill_or_blend(args),
+            "set_audio" => self.tool_set_audio(args),
+            "set_edge_style" => self.tool_set_edge_style(args),
+            "set_gradient" => self.tool_set_gradient(args),
+            "set_shape_params" => self.tool_set_shape_params(args),
             "list_fonts" => self.tool_list_fonts(args),
             // Effects
             "list_effects" => self.tool_list_effects(args),
@@ -307,12 +342,15 @@ impl McpServer {
             "undo" => self.tool_undo(args),
             "redo" => self.tool_redo(args),
             "collect_project_assets" => self.tool_collect_project_assets(args),
-            // Render & Export & Stage 2 tools
+            // Render & Export & Stage 2/3 tools
             "render_preview_frame" => self.tool_render_preview_frame(args),
+            "render_filmstrip" => self.tool_render_filmstrip(args),
             "export_frame_png" => self.tool_export_frame_png(args),
             "split_layer" => self.tool_split_layer(args),
             "list_presets" => self.tool_list_presets(args),
             "apply_effect_preset" => self.tool_apply_effect_preset(args),
+            "save_preset" => self.tool_save_preset(args),
+            "delete_preset" => self.tool_delete_preset(args),
             "export_media" => self.tool_export_media(args),
             other => Err(McpError::InvalidArg {
                 field: "name".to_string(),
@@ -320,7 +358,10 @@ impl McpServer {
             }),
         }?;
 
-        if is_mutation {
+        if touches_fonts {
+            self.fonts_dirty = true;
+        }
+        if is_mutation && !self.suppress_auto_save {
             let saved = self.maybe_auto_save()?;
             if saved {
                 if let Some(obj) = result.as_object_mut() {
@@ -343,7 +384,10 @@ impl McpServer {
             return Ok(false);
         };
         scene.modified_epoch_ms = now_epoch_ms();
-        collect_bundled_fonts(scene, &self.font_manager, &mut self.assets);
+        if self.fonts_dirty {
+            collect_bundled_fonts(scene, &self.font_manager, &mut self.assets);
+            self.fonts_dirty = false;
+        }
         save_bundle(&target, scene, &self.assets)?;
         self.undo.mark_saved();
         eprintln!("[mosyn-mcp] auto-saved {}", target.display());
@@ -582,9 +626,81 @@ impl McpServer {
         };
 
         let scene = self.scene.as_mut().ok_or(McpError::NoProjectLoaded)?;
-        let id = scene.next_element_id();
+        let id = next_element_id_deep(scene);
         let label = opt_str(args, "label").unwrap_or(default_label);
         let mut el = SceneElement::new(id, label, el_type);
+
+        let mut probe_warning: Option<String> = None;
+        let mut probed_duration_ms: Option<i64> = None;
+        if kind_str == "media" {
+            let Some(mp) = validated_media_path.as_ref() else {
+                return Err(bad_arg("media_path", "required for media layers"));
+            };
+            let mp_str = mp.display().to_string();
+            el.fill_type = FillType::Media;
+            el.fill_media = Some(mp_str.clone());
+            if let Some(mode_s) = opt_str(args, "media_fill_mode") {
+                el.media_fill_mode = parse_enum::<TextureCropMode>(mode_s, "media_fill_mode")?;
+            }
+            match probe_media(mp) {
+                Ok(meta) => {
+                    if meta.duration_ms > 0 {
+                        probed_duration_ms = Some(meta.duration_ms);
+                    }
+                    scene.media_info.insert(
+                        mp_str.clone(),
+                        MediaInfo {
+                            path: mp_str,
+                            width: meta.width,
+                            height: meta.height,
+                            duration_ms: meta.duration_ms,
+                            has_audio: meta.has_audio,
+                            has_video: meta.has_video,
+                        },
+                    );
+                }
+                Err(e) => {
+                    probe_warning = Some(format!("media probe failed: {e}"));
+                }
+            }
+        }
+        if kind_str == "audio" {
+            let Some(mp) = validated_media_path.as_ref() else {
+                return Err(bad_arg("media_path", "required for audio layers"));
+            };
+            let mp_str = mp.display().to_string();
+            el.audio_src = Some(mp_str.clone());
+            if let Some(g) = opt_f64(args, "gain") {
+                el.gain.value = finite_f32(g, "gain")?.clamp(0.0, 4.0);
+            }
+            if let Some(fi) = opt_i64(args, "fade_in_ms") {
+                el.fade_in_ms = fi.max(0) as i32;
+            }
+            if let Some(fo) = opt_i64(args, "fade_out_ms") {
+                el.fade_out_ms = fo.max(0) as i32;
+            }
+            match probe_media(mp) {
+                Ok(meta) => {
+                    if meta.duration_ms > 0 {
+                        probed_duration_ms = Some(meta.duration_ms);
+                    }
+                    scene.media_info.insert(
+                        mp_str.clone(),
+                        MediaInfo {
+                            path: mp_str,
+                            width: meta.width,
+                            height: meta.height,
+                            duration_ms: meta.duration_ms,
+                            has_audio: meta.has_audio,
+                            has_video: meta.has_video,
+                        },
+                    );
+                }
+                Err(e) => {
+                    probe_warning = Some(format!("audio probe failed: {e}"));
+                }
+            }
+        }
 
         let start_ms = opt_i64(args, "start_ms").unwrap_or(0).clamp(0, 86_400_000) as i32;
         let min_end = if scene.auto_duration {
@@ -592,8 +708,15 @@ impl McpServer {
         } else {
             start_ms + 1
         };
+        let default_end = if kind_str == "audio" {
+            probed_duration_ms
+                .map(|d| i64::from(start_ms) + d)
+                .unwrap_or_else(|| i64::from(scene.total_time_ms))
+        } else {
+            i64::from(scene.total_time_ms)
+        };
         let end_ms = opt_i64(args, "end_ms")
-            .unwrap_or(i64::from(scene.total_time_ms))
+            .unwrap_or(default_end)
             .clamp(i64::from(min_end), 86_400_000) as i32;
         el.start_time_ms = start_ms;
         el.end_time_ms = end_ms;
@@ -616,33 +739,6 @@ impl McpServer {
                 }
             }
         }
-        if kind_str == "media" {
-            let Some(mp) = validated_media_path.as_ref() else {
-                return Err(bad_arg("media_path", "required for media layers"));
-            };
-            let mp_str = mp.display().to_string();
-            el.fill_type = FillType::Media;
-            el.fill_media = Some(mp_str.clone());
-            if let Ok(meta) = probe_media(mp) {
-                scene.media_info.insert(
-                    mp_str.clone(),
-                    MediaInfo {
-                        path: mp_str,
-                        width: meta.width,
-                        height: meta.height,
-                        duration_ms: meta.duration_ms,
-                        has_audio: meta.has_audio,
-                        has_video: meta.has_video,
-                    },
-                );
-            }
-        }
-        if kind_str == "audio" {
-            let Some(mp) = validated_media_path.as_ref() else {
-                return Err(bad_arg("media_path", "required for audio layers"));
-            };
-            el.audio_src = Some(mp.display().to_string());
-        }
 
         let insert_idx = opt_u64(args, "index").unwrap_or(0) as usize;
         let clamped_idx = insert_idx.min(scene.elements.len());
@@ -650,7 +746,16 @@ impl McpServer {
             .execute(scene, Box::new(AddElementCommand::new(el.clone(), Some(clamped_idx))))?;
         scene.recompute_duration_to_fit_layers();
 
-        Ok(layer_summary_json(clamped_idx, &el, false))
+        let mut summary = layer_summary_json(clamped_idx, &el, false);
+        if let Some(map) = summary.as_object_mut() {
+            if let Some(d) = probed_duration_ms {
+                map.insert("probed_duration_ms".to_string(), json!(d));
+            }
+            if let Some(w) = probe_warning {
+                map.insert("probe_warning".to_string(), json!(w));
+            }
+        }
+        Ok(summary)
     }
 
     fn tool_update_layer(&mut self, args: &Value) -> Result<Value, McpError> {
@@ -736,8 +841,48 @@ impl McpServer {
     fn tool_delete_layers(&mut self, args: &Value) -> Result<Value, McpError> {
         let ids = req_u64_array(args, "layer_ids")?;
         let scene = self.scene.as_mut().ok_or(McpError::NoProjectLoaded)?;
-        self.undo
-            .execute(scene, Box::new(BatchRemoveCommand::new("Delete Layers", ids.clone())))?;
+        let mut root_ids = Vec::new();
+        let mut nested_ids = Vec::new();
+        for &id in &ids {
+            if scene.element(id).is_some() {
+                root_ids.push(id);
+            } else if scene.element_deep(id).is_some() {
+                nested_ids.push(id);
+            } else {
+                return Err(McpError::LayerNotFound(id));
+            }
+        }
+        if nested_ids.is_empty() {
+            self.undo.execute(
+                scene,
+                Box::new(BatchRemoveCommand::new("Delete Layers", root_ids)),
+            )?;
+        } else {
+            let mut edits = Vec::new();
+            let mut handled_roots: HashSet<ElementId> = HashSet::new();
+            for &nid in &nested_ids {
+                let (root_id, before_root) = snapshot_root_of(scene, nid)?;
+                if handled_roots.insert(root_id) {
+                    let mut after_root = before_root.clone();
+                    for &rid in &nested_ids {
+                        remove_nested_layer_recursive(&mut after_root, rid);
+                    }
+                    edits.push((before_root, after_root));
+                }
+            }
+            if !edits.is_empty() {
+                self.undo.execute(
+                    scene,
+                    Box::new(BatchReplaceCommand::new("Delete Nested Layers", edits)),
+                )?;
+            }
+            if !root_ids.is_empty() {
+                self.undo.execute(
+                    scene,
+                    Box::new(BatchRemoveCommand::new("Delete Layers", root_ids)),
+                )?;
+            }
+        }
         scene.recompute_duration_to_fit_layers();
         Ok(json!({ "deleted_ids": ids, "remaining_count": scene.elements.len() }))
     }
@@ -745,34 +890,82 @@ impl McpServer {
     fn tool_duplicate_layers(&mut self, args: &Value) -> Result<Value, McpError> {
         let ids = req_u64_array(args, "layer_ids")?;
         let scene = self.scene.as_mut().ok_or(McpError::NoProjectLoaded)?;
-        let mut next_id = scene.next_element_id();
-        let mut items = Vec::new();
+        let mut next_id = next_element_id_deep(scene);
+        let mut root_items = Vec::new();
+        let mut nested_targets: BTreeMap<ElementId, Vec<ElementId>> = BTreeMap::new();
         let mut new_ids = Vec::new();
+        let mut id_maps = Vec::new();
+
         for id in ids {
-            let idx = scene.index_of(id).ok_or(McpError::LayerNotFound(id))?;
-            let mut copy = scene.elements[idx].clone();
-            copy.id = next_id;
-            copy.label = format!("{} Copy", copy.label);
-            new_ids.push(next_id);
-            next_id += 1;
-            items.push((idx, copy));
+            if let Some(idx) = scene.index_of(id) {
+                let mut copy = scene.elements[idx].clone();
+                let mut map = BTreeMap::new();
+                remap_element_ids_deep(&mut copy, &mut next_id, &mut map);
+                copy.label = format!("{} Copy", copy.label);
+                new_ids.push(copy.id);
+                id_maps.push(json!({ "original_id": id, "new_id": copy.id, "remapped_children": map.len().saturating_sub(1) }));
+                root_items.push((idx, copy));
+            } else if let Some(root_id) = scene.root_element_id_of(id) {
+                nested_targets.entry(root_id).or_default().push(id);
+            } else {
+                return Err(McpError::LayerNotFound(id));
+            }
         }
-        self.undo
-            .execute(scene, Box::new(BatchAddCommand::new("Duplicate Layers", items)))?;
-        Ok(json!({ "duplicated_ids": new_ids }))
+
+        if !root_items.is_empty() {
+            self.undo.execute(
+                scene,
+                Box::new(BatchAddCommand::new("Duplicate Layers", root_items)),
+            )?;
+        }
+        if !nested_targets.is_empty() {
+            let mut edits = Vec::new();
+            for (root_id, target_ids) in nested_targets {
+                let before_root = scene
+                    .element(root_id)
+                    .ok_or(McpError::LayerNotFound(root_id))?
+                    .clone();
+                let mut after_root = before_root.clone();
+                for tid in target_ids {
+                    if let Some((orig, cloned_id, remapped_children)) =
+                        duplicate_nested_layer_recursive(&mut after_root, tid, &mut next_id)
+                    {
+                        new_ids.push(cloned_id);
+                        id_maps.push(json!({ "original_id": orig, "new_id": cloned_id, "remapped_children": remapped_children }));
+                    }
+                }
+                edits.push((before_root, after_root));
+            }
+            self.undo.execute(
+                scene,
+                Box::new(BatchReplaceCommand::new("Duplicate Nested Layers", edits)),
+            )?;
+        }
+        Ok(json!({ "duplicated_ids": new_ids, "mapping": id_maps }))
     }
 
     fn tool_reorder_layer(&mut self, args: &Value) -> Result<Value, McpError> {
         let layer_id = req_u64(args, "layer_id")?;
         let to_index = req_u64(args, "to_index")? as usize;
         let scene = self.scene.as_mut().ok_or(McpError::NoProjectLoaded)?;
-        let from = scene
-            .index_of(layer_id)
+        if let Some(from) = scene.index_of(layer_id) {
+            let to = to_index.min(scene.elements.len().saturating_sub(1));
+            self.undo
+                .execute(scene, Box::new(ReorderElementCommand::new(from, to)))?;
+            return Ok(json!({ "layer_id": layer_id, "from": from, "to": to, "scope": "root" }));
+        }
+        let (_, before_root) = snapshot_root_of(scene, layer_id)?;
+        let mut after_root = before_root.clone();
+        let (from, to) = reorder_nested_layer_recursive(&mut after_root, layer_id, to_index)
             .ok_or(McpError::LayerNotFound(layer_id))?;
-        let to = to_index.min(scene.elements.len().saturating_sub(1));
-        self.undo
-            .execute(scene, Box::new(ReorderElementCommand::new(from, to)))?;
-        Ok(json!({ "layer_id": layer_id, "from": from, "to": to }))
+        self.undo.execute(
+            scene,
+            Box::new(BatchReplaceCommand::new(
+                "Reorder Nested Layer",
+                vec![(before_root, after_root)],
+            )),
+        )?;
+        Ok(json!({ "layer_id": layer_id, "from": from, "to": to, "scope": "nested" }))
     }
 
     fn tool_group_layers(&mut self, args: &Value) -> Result<Value, McpError> {
@@ -925,30 +1118,65 @@ impl McpServer {
         let el = find_in_root_mut(&mut after_root, layer_id)
             .ok_or(McpError::LayerNotFound(layer_id))?;
 
+        let mut animated_warning: Vec<&'static str> = Vec::new();
         if let Some(v) = args.get("location") {
             el.transform.location.value = parse_vec3(v, "location")?;
+            if el.transform.location.is_animated() {
+                animated_warning.push("location");
+            }
         }
         if let Some(v) = args.get("pivot") {
             el.transform.pivot.value = parse_vec2(v, "pivot")?;
+            if el.transform.pivot.is_animated() {
+                animated_warning.push("pivot");
+            }
         }
         if let Some(v) = args.get("scale") {
             el.transform.scale.value = parse_vec2(v, "scale")?;
+            if el.transform.scale.is_animated() {
+                animated_warning.push("scale");
+            }
         }
         if let Some(v) = opt_f64(args, "orientation") {
             el.transform.orientation.value = finite_f32(v, "orientation")?;
+            if el.transform.orientation.is_animated() {
+                animated_warning.push("orientation");
+            }
         }
         if let Some(v) = opt_f64(args, "size") {
             el.transform.size.value = finite_f32(v, "size")?;
+            if el.transform.size.is_animated() {
+                animated_warning.push("size");
+            }
         }
         if let Some(v) = opt_f64(args, "rotation") {
             el.transform.rotation.value = finite_f32(v, "rotation")?;
+            if el.transform.rotation.is_animated() {
+                animated_warning.push("rotation");
+            }
         }
         if let Some(v) = opt_f64(args, "opacity") {
             el.transform.opacity.value = finite_f32(v, "opacity")?.clamp(0.0, 1.0);
+            if el.transform.opacity.is_animated() {
+                animated_warning.push("opacity");
+            }
         }
         if let Some(v) = args.get("skew") {
             el.transform.skew.value = parse_vec2(v, "skew")?;
+            if el.transform.skew.is_animated() {
+                animated_warning.push("skew");
+            }
         }
+        let base_transform = json!({
+            "location": [el.transform.location.value.x, el.transform.location.value.y, el.transform.location.value.z],
+            "pivot": [el.transform.pivot.value.x, el.transform.pivot.value.y],
+            "scale": [el.transform.scale.value.x, el.transform.scale.value.y],
+            "orientation": el.transform.orientation.value,
+            "size": el.transform.size.value,
+            "rotation": el.transform.rotation.value,
+            "opacity": el.transform.opacity.value,
+            "skew": [el.transform.skew.value.x, el.transform.skew.value.y]
+        });
         let evaluated = el.transform.evaluate(0.0);
         self.undo.execute(
             scene,
@@ -957,10 +1185,21 @@ impl McpServer {
                 vec![(before_root, after_root)],
             )),
         )?;
-        Ok(json!({
+        let mut resp = json!({
             "layer_id": layer_id,
+            "base_transform": base_transform,
             "transform": evaluated
-        }))
+        });
+        if !animated_warning.is_empty() {
+            if let Some(map) = resp.as_object_mut() {
+                map.insert("animated_warning".to_string(), json!(animated_warning));
+                map.insert(
+                    "note".to_string(),
+                    json!("Edited base constant values for animated property(ies); use set_keyframe or batch_keyframes to update keyframed values."),
+                );
+            }
+        }
+        Ok(resp)
     }
 
     fn tool_set_keyframe(&mut self, args: &Value) -> Result<Value, McpError> {
@@ -1453,11 +1692,26 @@ impl McpServer {
         if let Some(s) = opt_str(args, "bg_highlight_color") {
             txt.bg_highlight_color = parse_color(s)?;
         }
+        if let Some(v) = opt_f64(args, "bg_highlight_pad_x") {
+            txt.bg_highlight_pad_x = finite_f32(v, "bg_highlight_pad_x")?.max(0.0);
+        }
+        if let Some(v) = opt_f64(args, "bg_highlight_pad_y") {
+            txt.bg_highlight_pad_y = finite_f32(v, "bg_highlight_pad_y")?.max(0.0);
+        }
+        if let Some(v) = opt_f64(args, "bg_highlight_radius") {
+            txt.bg_highlight_radius = finite_f32(v, "bg_highlight_radius")?.max(0.0);
+        }
         if let Some(b) = opt_bool(args, "typewriter_enabled") {
             txt.typewriter_enabled = b;
         }
         if let Some(s) = opt_str(args, "typewriter_unit") {
             txt.typewriter_unit = parse_enum::<TypewriterUnit>(s, "typewriter_unit")?;
+        }
+        if let Some(v) = opt_f64(args, "typewriter_start") {
+            txt.typewriter_start.value = finite_f32(v, "typewriter_start")?.clamp(0.0, 1.0);
+        }
+        if let Some(v) = opt_f64(args, "typewriter_end") {
+            txt.typewriter_end.value = finite_f32(v, "typewriter_end")?.clamp(0.0, 1.0);
         }
 
         let resp = json!({
@@ -1497,6 +1751,9 @@ impl McpServer {
                 }
             }
         }
+        if let Some(s) = opt_str(args, "media_fill_mode") {
+            el.media_fill_mode = parse_enum::<TextureCropMode>(s, "media_fill_mode")?;
+        }
         if let Some(s) = opt_str(args, "blending_mode") {
             let normalized = s.replace('_', "-");
             el.blending_mode = parse_enum::<BlendingMode>(&normalized, "blending_mode")?;
@@ -1508,6 +1765,7 @@ impl McpServer {
             "layer_id": layer_id,
             "fill_type": el.fill_type,
             "fill_color": el.fill_color.value.to_hex(),
+            "media_fill_mode": el.media_fill_mode,
             "blending_mode": el.blending_mode,
             "clipping_mask": el.clipping_mask
         });
@@ -1609,9 +1867,18 @@ impl McpServer {
         }
         if let Some(overrides) = args.get("params").and_then(Value::as_object) {
             for (k, v) in overrides {
-                if let Some(existing) = params.get_mut(k) {
-                    apply_effect_param_value(existing, v, k)?;
-                }
+                let Some(existing) = params.get_mut(k) else {
+                    let valid: Vec<&str> = params.keys().map(String::as_str).collect();
+                    return Err(bad_arg(
+                        "params",
+                        format!(
+                            "unknown param '{k}' for effect '{}'. Valid params: [{}]",
+                            loaded.schema.id,
+                            valid.join(", ")
+                        ),
+                    ));
+                };
+                apply_effect_param_value(existing, v, k)?;
             }
         }
 
@@ -1856,13 +2123,19 @@ impl McpServer {
 
         renderer.render_scene(&scene, time_ms, w, h)?;
         let rgba = renderer.readback_linear_srgb_straight_rgba8()?;
-        write_png_rgba8(&out_path, w, h, &rgba)?;
+        let png_bytes = encode_png_rgba8_bytes(w, h, &rgba)?;
+        write_bytes_atomic_like(&out_path, &png_bytes)?;
+        let return_image = opt_bool(args, "return_image").unwrap_or(false);
+        if return_image {
+            self.pending_image_b64 = Some(encode_base64(&png_bytes));
+        }
 
         Ok(json!({
             "output_path": out_path.display().to_string(),
             "width": w,
             "height": h,
-            "time_ms": time_ms
+            "time_ms": time_ms,
+            "image_included": return_image
         }))
     }
 
@@ -1906,15 +2179,616 @@ impl McpServer {
 
         renderer.render_scene(&scene, time_ms, w, h)?;
         let rgba = renderer.readback_linear_srgb_straight_rgba8()?;
-        write_png_rgba8(&out_path, w, h, &rgba)?;
+        let png_bytes = encode_png_rgba8_bytes(w, h, &rgba)?;
+        write_bytes_atomic_like(&out_path, &png_bytes)?;
+        let return_image = opt_bool(args, "return_image").unwrap_or(false);
+        if return_image {
+            self.pending_image_b64 = Some(encode_base64(&png_bytes));
+        }
 
         Ok(json!({
             "output_path": out_path.display().to_string(),
             "width": w,
             "height": h,
             "time_ms": time_ms,
-            "transparent": transparent
+            "transparent": transparent,
+            "image_included": return_image
         }))
+    }
+
+    fn tool_render_filmstrip(&mut self, args: &Value) -> Result<Value, McpError> {
+        let mut scene = self.scene.as_ref().ok_or(McpError::NoProjectLoaded)?.clone();
+        let times_arr = args
+            .get("times_ms")
+            .and_then(Value::as_array)
+            .ok_or_else(|| bad_arg("times_ms", "missing required array of timestamps"))?;
+        if times_arr.is_empty() || times_arr.len() > 16 {
+            return Err(bad_arg("times_ms", "must contain between 1 and 16 timestamps"));
+        }
+        let mut times = Vec::with_capacity(times_arr.len());
+        for (i, v) in times_arr.iter().enumerate() {
+            let t = v.as_f64().ok_or_else(|| bad_arg("times_ms", format!("index {i} must be a number")))?;
+            if !t.is_finite() || t < 0.0 {
+                return Err(bad_arg("times_ms", format!("index {i} must be finite and >= 0")));
+            }
+            times.push(t);
+        }
+        let transparent = opt_bool(args, "transparent").unwrap_or(false);
+        if transparent {
+            scene.background = Color::TRANSPARENT;
+        }
+        let raw_out = req_str(args, "output_path")?;
+        let overwrite = opt_bool(args, "overwrite").unwrap_or(false);
+        let out_path = self
+            .policy
+            .validate_write_path(raw_out, &["png"], overwrite, None)?;
+        let cell_w = opt_u64(args, "cell_width").unwrap_or(320).clamp(32, 1280) as u32;
+        let cell_h = opt_u64(args, "cell_height").unwrap_or(180).clamp(32, 720) as u32;
+        let count = times.len() as u32;
+        let cols = opt_u64(args, "cols")
+            .map(|c| c.clamp(1, 8) as u32)
+            .unwrap_or_else(|| (count as f64).sqrt().ceil() as u32)
+            .min(count)
+            .max(1);
+        let rows = (count + cols - 1) / cols;
+        let sheet_w = cols * cell_w;
+        let sheet_h = rows * cell_h;
+
+        if self.renderer.is_none() {
+            let mut renderer = OffscreenRenderer::new_headless()?;
+            for loaded in self.effect_registry.iter() {
+                renderer.register_effect_lazy(loaded.schema.clone(), loaded.wgsl_source.clone());
+            }
+            self.renderer = Some(renderer);
+        }
+        let renderer = self
+            .renderer
+            .as_mut()
+            .ok_or_else(|| bad_arg("renderer", "failed to initialize headless renderer"))?;
+
+        sync_scene_fonts(&scene, &self.font_manager, renderer);
+        let project_dir = self.active_bundle_path.as_deref().and_then(Path::parent);
+        let mut sheet = vec![0_u8; (sheet_w * sheet_h * 4) as usize];
+
+        for (idx, &t_ms) in times.iter().enumerate() {
+            self.media_loader
+                .sync_scene_media_textures(renderer, &scene, t_ms, project_dir);
+            renderer.render_scene(&scene, t_ms, cell_w, cell_h)?;
+            let cell_rgba = renderer.readback_linear_srgb_straight_rgba8()?;
+            let col = (idx as u32) % cols;
+            let row = (idx as u32) / cols;
+            let row_bytes = (cell_w * 4) as usize;
+            for y in 0..cell_h {
+                let src_start = (y * cell_w * 4) as usize;
+                let dst_x = col * cell_w;
+                let dst_y = row * cell_h + y;
+                let dst_start = ((dst_y * sheet_w + dst_x) * 4) as usize;
+                sheet[dst_start..dst_start + row_bytes]
+                    .copy_from_slice(&cell_rgba[src_start..src_start + row_bytes]);
+            }
+        }
+
+        let png_bytes = encode_png_rgba8_bytes(sheet_w, sheet_h, &sheet)?;
+        write_bytes_atomic_like(&out_path, &png_bytes)?;
+        let return_image = opt_bool(args, "return_image").unwrap_or(false);
+        if return_image {
+            self.pending_image_b64 = Some(encode_base64(&png_bytes));
+        }
+
+        Ok(json!({
+            "output_path": out_path.display().to_string(),
+            "width": sheet_w,
+            "height": sheet_h,
+            "cell_width": cell_w,
+            "cell_height": cell_h,
+            "cols": cols,
+            "rows": rows,
+            "times_ms": times,
+            "frame_count": times.len(),
+            "transparent": transparent,
+            "image_included": return_image
+        }))
+    }
+
+    fn tool_update_scene(&mut self, args: &Value) -> Result<Value, McpError> {
+        let scene = self.scene.as_mut().ok_or(McpError::NoProjectLoaded)?;
+        if let Some(t) = opt_str(args, "title") {
+            scene.title = t.to_string();
+        }
+        if let Some(w) = opt_u64(args, "width") {
+            scene.width = w.clamp(64, 7680) as u32;
+        }
+        if let Some(h) = opt_u64(args, "height") {
+            scene.height = h.clamp(64, 4320) as u32;
+        }
+        if let Some(ew) = opt_u64(args, "export_width") {
+            scene.export_width = ew.clamp(64, 7680) as u32;
+        }
+        if let Some(eh) = opt_u64(args, "export_height") {
+            scene.export_height = eh.clamp(64, 4320) as u32;
+        }
+        if let Some(fps) = opt_f64(args, "fps") {
+            if !fps.is_finite() || !(1.0..=240.0).contains(&fps) {
+                return Err(bad_arg("fps", "must be finite and within [1, 240]"));
+            }
+            scene.frames_per_hundred_seconds = (fps * 100.0).round() as u32;
+        }
+        if let Some(dur) = opt_i64(args, "duration_ms") {
+            scene.total_time_ms = dur.clamp(100, 86_400_000) as i32;
+        }
+        if let Some(ad) = opt_bool(args, "auto_duration") {
+            scene.auto_duration = ad;
+        }
+        if let Some(bg) = opt_str(args, "background") {
+            scene.background = parse_color(bg)?;
+        }
+        if let Some(tt) = opt_i64(args, "thumbnail_time_ms") {
+            scene.thumbnail_time_ms = tt.max(0) as i32;
+        }
+        if opt_bool(args, "clear_bookmarks").unwrap_or(false) {
+            scene.bookmarks.clear();
+        }
+        if let Some(adds) = args.get("add_bookmarks").and_then(Value::as_array) {
+            for (i, item) in adds.iter().enumerate() {
+                let time_ms = item
+                    .get("time_ms")
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| bad_arg("add_bookmarks", format!("entry {i} missing integer time_ms")))?;
+                let label = item
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| bad_arg("add_bookmarks", format!("entry {i} missing string label")))?;
+                let ms = time_ms.max(0) as i32;
+                scene.bookmarks.insert(
+                    ms,
+                    SceneBookmark {
+                        time_ms: ms,
+                        label: label.to_string(),
+                    },
+                );
+            }
+        }
+        if let Some(rem) = args.get("remove_bookmark_times").and_then(Value::as_array) {
+            for item in rem {
+                if let Some(ms) = item.as_i64() {
+                    scene.bookmarks.remove(&(ms as i32));
+                }
+            }
+        }
+        scene.recompute_duration_to_fit_layers();
+        Ok(scene_info_json(scene))
+    }
+
+    fn tool_get_layer(&self, args: &Value) -> Result<Value, McpError> {
+        let layer_id = req_u64(args, "layer_id")?;
+        let scene = self.scene.as_ref().ok_or(McpError::NoProjectLoaded)?;
+        let el = scene
+            .element_deep(layer_id)
+            .ok_or(McpError::LayerNotFound(layer_id))?;
+        let root_id = scene.root_element_id_of(layer_id);
+        let global_start = find_global_start_ms(scene, layer_id, 0).unwrap_or(el.start_time_ms);
+        Ok(detailed_layer_json(el, root_id, global_start))
+    }
+
+    fn tool_batch_ops(&mut self, args: &Value) -> Result<Value, McpError> {
+        let ops = args
+            .get("ops")
+            .and_then(Value::as_array)
+            .ok_or_else(|| bad_arg("ops", "missing required array"))?;
+        if ops.is_empty() || ops.len() > 200 {
+            return Err(bad_arg("ops", "must contain between 1 and 200 operations"));
+        }
+        let stop_on_error = opt_bool(args, "stop_on_error").unwrap_or(true);
+        let mut results = Vec::with_capacity(ops.len());
+        let mut ok_count = 0_usize;
+        let mut err_count = 0_usize;
+        let mut any_mutated = false;
+
+        let prev_suppress = self.suppress_auto_save;
+        self.suppress_auto_save = true;
+        for (idx, op) in ops.iter().enumerate() {
+            let tool = match op.get("tool").and_then(Value::as_str) {
+                Some(t) => t,
+                None => {
+                    err_count += 1;
+                    results.push(json!({ "index": idx, "ok": false, "error": "missing string field 'tool'" }));
+                    if stop_on_error {
+                        break;
+                    }
+                    continue;
+                }
+            };
+            if tool == "batch_ops" {
+                err_count += 1;
+                results.push(json!({ "index": idx, "tool": tool, "ok": false, "error": "nested batch_ops is not allowed" }));
+                if stop_on_error {
+                    break;
+                }
+                continue;
+            }
+            let op_args = op.get("args").cloned().unwrap_or_else(|| json!({}));
+            match self.dispatch_tool(tool, &op_args) {
+                Ok(val) => {
+                    ok_count += 1;
+                    any_mutated = true;
+                    results.push(json!({ "index": idx, "tool": tool, "ok": true, "result": val }));
+                }
+                Err(e) => {
+                    err_count += 1;
+                    results.push(json!({ "index": idx, "tool": tool, "ok": false, "error": e.to_string() }));
+                    if stop_on_error {
+                        break;
+                    }
+                }
+            }
+        }
+        self.suppress_auto_save = prev_suppress;
+
+        let saved = if any_mutated && !self.suppress_auto_save {
+            self.maybe_auto_save()?
+        } else {
+            false
+        };
+        Ok(json!({
+            "total": ops.len(),
+            "executed": results.len(),
+            "ok_count": ok_count,
+            "error_count": err_count,
+            "auto_saved": saved,
+            "results": results
+        }))
+    }
+
+    fn tool_probe_media(&self, args: &Value) -> Result<Value, McpError> {
+        let raw_path = req_str(args, "path")?;
+        let path = self.policy.validate_path(raw_path, &[])?;
+        let meta = probe_media(&path)?;
+        Ok(json!({
+            "path": path.display().to_string(),
+            "width": meta.width,
+            "height": meta.height,
+            "duration_ms": meta.duration_ms,
+            "fps": meta.fps,
+            "video_codec": meta.video_codec,
+            "audio_codec": meta.audio_codec,
+            "sample_rate": meta.sample_rate,
+            "audio_channels": meta.audio_channels,
+            "has_video": meta.has_video,
+            "has_audio": meta.has_audio
+        }))
+    }
+
+    fn tool_set_audio(&mut self, args: &Value) -> Result<Value, McpError> {
+        let layer_id = req_u64(args, "layer_id")?;
+        let scene = self.scene.as_mut().ok_or(McpError::NoProjectLoaded)?;
+        let (_, before_root) = snapshot_root_of(scene, layer_id)?;
+        let mut after_root = before_root.clone();
+        let el = find_in_root_mut(&mut after_root, layer_id)
+            .ok_or(McpError::LayerNotFound(layer_id))?;
+
+        if let Some(muted) = opt_bool(args, "muted") {
+            if muted {
+                el.gain.value = 0.0;
+            } else if el.gain.value <= 0.001 {
+                el.gain.value = 1.0;
+            }
+        }
+        if let Some(g) = opt_f64(args, "gain") {
+            el.gain.value = finite_f32(g, "gain")?.clamp(0.0, 4.0);
+        }
+        if let Some(fi) = opt_i64(args, "fade_in_ms") {
+            el.fade_in_ms = fi.max(0) as i32;
+        }
+        if let Some(fo) = opt_i64(args, "fade_out_ms") {
+            el.fade_out_ms = fo.max(0) as i32;
+        }
+        if let Some(im) = opt_i64(args, "in_ms") {
+            el.in_time_ms = im.max(0) as i32;
+        }
+        if let Some(om) = opt_i64(args, "out_ms") {
+            el.out_time_ms = om.max(0) as i32;
+        }
+        if let Some(lp) = opt_bool(args, "loop_media") {
+            el.loop_media = lp;
+        }
+
+        let resp = json!({
+            "layer_id": layer_id,
+            "audio_src": el.audio_src,
+            "gain": el.gain.value,
+            "muted": el.gain.value <= 0.001,
+            "fade_in_ms": el.fade_in_ms,
+            "fade_out_ms": el.fade_out_ms,
+            "in_ms": el.in_time_ms,
+            "out_ms": el.out_time_ms,
+            "loop_media": el.loop_media
+        });
+        self.undo.execute(
+            scene,
+            Box::new(BatchReplaceCommand::new(
+                "Set Audio",
+                vec![(before_root, after_root)],
+            )),
+        )?;
+        Ok(resp)
+    }
+
+    fn tool_set_edge_style(&mut self, args: &Value) -> Result<Value, McpError> {
+        let layer_id = req_u64(args, "layer_id")?;
+        let scene = self.scene.as_mut().ok_or(McpError::NoProjectLoaded)?;
+        let (_, before_root) = snapshot_root_of(scene, layer_id)?;
+        let mut after_root = before_root.clone();
+        let el = find_in_root_mut(&mut after_root, layer_id)
+            .ok_or(McpError::LayerNotFound(layer_id))?;
+
+        if let Some(st_val) = args.get("stroke") {
+            if st_val.is_null() {
+                el.stroke = None;
+            } else {
+                let mut cur = el
+                    .stroke
+                    .as_ref()
+                    .map(|k| k.value.clone())
+                    .unwrap_or_else(|| EdgeDecoration {
+                        decoration_type: EdgeDecorationType::Stroke,
+                        direction: EdgeDecorationDirection::Center,
+                        enabled: true,
+                        color: Color::WHITE,
+                        alpha: 1.0,
+                        size: 4.0,
+                        hardness: 1.0,
+                        offset: Vec2::ZERO,
+                        cap: StrokeCap::Round,
+                        join: StrokeJoin::Round,
+                    });
+                apply_edge_decoration_fields(&mut cur, st_val, "stroke")?;
+                cur.decoration_type = EdgeDecorationType::Stroke;
+                el.stroke = Some(Keyable::constant(cur));
+            }
+        }
+        if let Some(sh_val) = args.get("drop_shadow") {
+            if sh_val.is_null() {
+                el.drop_shadow = None;
+            } else {
+                let mut cur = el
+                    .drop_shadow
+                    .as_ref()
+                    .map(|k| k.value.clone())
+                    .unwrap_or_else(|| EdgeDecoration {
+                        decoration_type: EdgeDecorationType::Shadow,
+                        direction: EdgeDecorationDirection::Outer,
+                        enabled: true,
+                        color: Color::BLACK,
+                        alpha: 0.65,
+                        size: 16.0,
+                        hardness: 0.35,
+                        offset: Vec2::new(0.0, 8.0),
+                        cap: StrokeCap::Round,
+                        join: StrokeJoin::Round,
+                    });
+                apply_edge_decoration_fields(&mut cur, sh_val, "drop_shadow")?;
+                cur.decoration_type = EdgeDecorationType::Shadow;
+                el.drop_shadow = Some(Keyable::constant(cur));
+            }
+        }
+        if let Some(gl_val) = args.get("glow") {
+            el.borders
+                .retain(|b| b.value.decoration_type != EdgeDecorationType::Glow);
+            if !gl_val.is_null() {
+                let mut cur = EdgeDecoration {
+                    decoration_type: EdgeDecorationType::Glow,
+                    direction: EdgeDecorationDirection::Outer,
+                    enabled: true,
+                    color: Color::WHITE,
+                    alpha: 0.75,
+                    size: 18.0,
+                    hardness: 0.25,
+                    offset: Vec2::ZERO,
+                    cap: StrokeCap::Round,
+                    join: StrokeJoin::Round,
+                };
+                apply_edge_decoration_fields(&mut cur, gl_val, "glow")?;
+                cur.decoration_type = EdgeDecorationType::Glow;
+                el.borders.push(Keyable::constant(cur));
+            }
+        }
+
+        let resp = json!({
+            "layer_id": layer_id,
+            "stroke": el.stroke.as_ref().map(|k| &k.value),
+            "drop_shadow": el.drop_shadow.as_ref().map(|k| &k.value),
+            "borders_count": el.borders.len()
+        });
+        self.undo.execute(
+            scene,
+            Box::new(BatchReplaceCommand::new(
+                "Set Edge Style",
+                vec![(before_root, after_root)],
+            )),
+        )?;
+        Ok(resp)
+    }
+
+    fn tool_set_gradient(&mut self, args: &Value) -> Result<Value, McpError> {
+        let layer_id = req_u64(args, "layer_id")?;
+        let scene = self.scene.as_mut().ok_or(McpError::NoProjectLoaded)?;
+        let (_, before_root) = snapshot_root_of(scene, layer_id)?;
+        let mut after_root = before_root.clone();
+        let el = find_in_root_mut(&mut after_root, layer_id)
+            .ok_or(McpError::LayerNotFound(layer_id))?;
+
+        let mut grad = el.fill_gradient.clone().unwrap_or_default();
+        if let Some(gt) = opt_str(args, "gradient_type") {
+            grad.gradient_type = parse_enum::<GradientType>(gt, "gradient_type")?;
+        }
+        if let Some(s) = args.get("start") {
+            grad.start.value = parse_vec2(s, "start")?;
+        }
+        if let Some(e) = args.get("end") {
+            grad.end.value = parse_vec2(e, "end")?;
+        }
+        if let Some(stops_arr) = args.get("stops").and_then(Value::as_array) {
+            if stops_arr.len() < 2 {
+                return Err(bad_arg("stops", "gradient requires at least 2 color stops"));
+            }
+            let mut stops = Vec::with_capacity(stops_arr.len());
+            for (i, item) in stops_arr.iter().enumerate() {
+                let offset = item
+                    .get("offset")
+                    .and_then(Value::as_f64)
+                    .ok_or_else(|| bad_arg("stops", format!("stop {i} missing numeric offset")))?;
+                let col_s = item
+                    .get("color")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| bad_arg("stops", format!("stop {i} missing string color")))?;
+                stops.push(GradientStop {
+                    offset: finite_f32(offset, "stops")?.clamp(0.0, 1.0),
+                    color: parse_color(col_s)?,
+                });
+            }
+            stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+            grad.stops = stops;
+        }
+
+        el.fill_gradient = Some(grad.clone());
+        if opt_bool(args, "activate").unwrap_or(true) {
+            el.fill_type = FillType::Gradient;
+        }
+
+        let resp = json!({
+            "layer_id": layer_id,
+            "fill_type": el.fill_type,
+            "gradient": grad
+        });
+        self.undo.execute(
+            scene,
+            Box::new(BatchReplaceCommand::new(
+                "Set Gradient",
+                vec![(before_root, after_root)],
+            )),
+        )?;
+        Ok(resp)
+    }
+
+    fn tool_set_shape_params(&mut self, args: &Value) -> Result<Value, McpError> {
+        let layer_id = req_u64(args, "layer_id")?;
+        let scene = self.scene.as_mut().ok_or(McpError::NoProjectLoaded)?;
+        let (_, before_root) = snapshot_root_of(scene, layer_id)?;
+        let mut after_root = before_root.clone();
+        let el = find_in_root_mut(&mut after_root, layer_id)
+            .ok_or(McpError::LayerNotFound(layer_id))?;
+        if el.element_type != SceneElementType::Shape {
+            return Err(bad_arg("layer_id", "target layer is not a shape layer"));
+        }
+
+        let mut shape = el.live_shape.clone().unwrap_or(LiveShapeRef {
+            kind: LiveShapeKind::Rect,
+            params: BTreeMap::new(),
+        });
+        if let Some(sk) = opt_str(args, "shape_kind") {
+            shape.kind = parse_enum::<LiveShapeKind>(sk, "shape_kind")?;
+        }
+        if opt_bool(args, "replace").unwrap_or(false) {
+            shape.params.clear();
+        }
+        if let Some(params_obj) = args.get("params").and_then(Value::as_object) {
+            for (k, v) in params_obj {
+                let f = parse_f32_val(v, k)?;
+                shape.params.insert(k.clone(), Keyable::constant(f));
+            }
+        }
+        let summary_params: BTreeMap<String, f32> = shape
+            .params
+            .iter()
+            .map(|(k, v)| (k.clone(), v.value))
+            .collect();
+        let kind = shape.kind;
+        el.live_shape = Some(shape);
+
+        self.undo.execute(
+            scene,
+            Box::new(BatchReplaceCommand::new(
+                "Set Shape Params",
+                vec![(before_root, after_root)],
+            )),
+        )?;
+        Ok(json!({
+            "layer_id": layer_id,
+            "shape_kind": kind,
+            "params": summary_params
+        }))
+    }
+
+    fn tool_save_preset(&self, args: &Value) -> Result<Value, McpError> {
+        let layer_id = req_u64(args, "layer_id")?;
+        let name = req_str(args, "name")?;
+        let overwrite = opt_bool(args, "overwrite").unwrap_or(false);
+        let dir = self.resolve_presets_dir(opt_str(args, "dir"))?;
+        std::fs::create_dir_all(&dir)?;
+
+        let preset_id = opt_str(args, "preset_id")
+            .map(slugify_project_stem)
+            .unwrap_or_else(|| slugify_project_stem(name));
+        let path = dir.join(format!("{preset_id}.json"));
+        if path.exists() && !overwrite {
+            return Err(McpError::FileExists(path.display().to_string()));
+        }
+
+        let scene = self.scene.as_ref().ok_or(McpError::NoProjectLoaded)?;
+        let el = scene
+            .element_deep(layer_id)
+            .ok_or(McpError::LayerNotFound(layer_id))?;
+        let preset = EffectPreset {
+            id: preset_id.clone(),
+            name: name.to_string(),
+            effects: el.effects.clone(),
+        };
+        save_effect_preset(&path, &preset)?;
+        Ok(json!({
+            "preset_id": preset_id,
+            "name": name,
+            "path": path.display().to_string(),
+            "effect_count": preset.effects.len()
+        }))
+    }
+
+    fn tool_delete_preset(&self, args: &Value) -> Result<Value, McpError> {
+        if let Some(raw_path) = opt_str(args, "path") {
+            let path = self.policy.validate_path(raw_path, &["json"])?;
+            if !path.is_file() {
+                return Err(bad_arg("path", format!("preset file not found: '{}'", path.display())));
+            }
+            std::fs::remove_file(&path)?;
+            return Ok(json!({ "deleted_path": path.display().to_string() }));
+        }
+        let preset_id = opt_str(args, "preset_id");
+        let name = opt_str(args, "name");
+        if preset_id.is_none() && name.is_none() {
+            return Err(bad_arg("preset_id", "provide 'path', 'preset_id', or 'name'"));
+        }
+        let dir = self.resolve_presets_dir(opt_str(args, "dir"))?;
+        if !dir.is_dir() {
+            return Err(bad_arg("dir", format!("presets directory not found: '{}'", dir.display())));
+        }
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                if let Ok(preset) = load_effect_preset(&path) {
+                    if preset_id.is_some_and(|id| preset.id == id)
+                        || name.is_some_and(|n| preset.name.eq_ignore_ascii_case(n))
+                    {
+                        std::fs::remove_file(&path)?;
+                        return Ok(json!({
+                            "deleted_path": path.display().to_string(),
+                            "preset_id": preset.id,
+                            "name": preset.name
+                        }));
+                    }
+                }
+            }
+        }
+        Err(bad_arg("preset_id", format!("preset not found in '{}'", dir.display())))
     }
 
     fn tool_split_layer(&mut self, args: &Value) -> Result<Value, McpError> {
@@ -2304,32 +3178,6 @@ fn sync_scene_fonts(scene: &Scene, mgr: &FontManager, renderer: &mut OffscreenRe
             renderer.register_font_bytes(key, bytes);
         }
     }
-}
-
-fn write_png_rgba8(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), McpError> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
-    }
-    let file = File::create(path)?;
-    let w = BufWriter::new(file);
-    let mut encoder = png::Encoder::new(w, width, height);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    let mut writer = encoder
-        .write_header()
-        .map_err(|e| McpError::InvalidArg {
-            field: "png".to_string(),
-            reason: e.to_string(),
-        })?;
-    writer
-        .write_image_data(rgba)
-        .map_err(|e| McpError::InvalidArg {
-            field: "png".to_string(),
-            reason: e.to_string(),
-        })?;
-    Ok(())
 }
 
 // ============================================================================
@@ -3607,4 +4455,320 @@ fn split_nested_layer(
         }
     }
     Err(McpError::LayerNotFound(target_id))
+}
+
+// ============================================================================
+// Stage 3 MCP helpers: deep ID allocation, group-safe cloning, PNG/base64, detail view
+// ============================================================================
+
+fn max_element_id_deep(scene: &Scene) -> ElementId {
+    let mut max_id = 0_u64;
+    for el in &scene.elements {
+        max_id = max_id.max(el.id);
+        if let Some(sub) = el.nested_scene.as_deref() {
+            max_id = max_id.max(max_element_id_deep(sub));
+        }
+    }
+    max_id
+}
+
+fn next_element_id_deep(scene: &Scene) -> ElementId {
+    max_element_id_deep(scene) + 1
+}
+
+fn remap_element_ids_deep(
+    el: &mut SceneElement,
+    next_id: &mut ElementId,
+    id_map: &mut BTreeMap<ElementId, ElementId>,
+) {
+    let old = el.id;
+    let new_id = *next_id;
+    *next_id += 1;
+    id_map.insert(old, new_id);
+    el.id = new_id;
+    if let Some(sub) = el.nested_scene.as_deref_mut() {
+        let mut child_map = BTreeMap::new();
+        for child in &mut sub.elements {
+            remap_element_ids_deep(child, next_id, &mut child_map);
+        }
+        // Remap internal parent pointers inside the cloned group.
+        for child in &mut sub.elements {
+            if let Some(p) = child.parent {
+                if let Some(&new_p) = child_map.get(&p) {
+                    child.parent = Some(new_p);
+                } else {
+                    child.parent = None;
+                }
+            }
+        }
+        id_map.extend(child_map);
+    }
+}
+
+fn remove_nested_layer_recursive(root: &mut SceneElement, target_id: ElementId) -> bool {
+    let Some(sub) = root.nested_scene.as_deref_mut() else {
+        return false;
+    };
+    if let Some(idx) = sub.index_of(target_id) {
+        sub.elements.remove(idx);
+        return true;
+    }
+    for child in &mut sub.elements {
+        if remove_nested_layer_recursive(child, target_id) {
+            return true;
+        }
+    }
+    false
+}
+
+fn duplicate_nested_layer_recursive(
+    root: &mut SceneElement,
+    target_id: ElementId,
+    next_id: &mut ElementId,
+) -> Option<(ElementId, ElementId, usize)> {
+    let sub = root.nested_scene.as_deref_mut()?;
+    if let Some(idx) = sub.index_of(target_id) {
+        let mut copy = sub.elements[idx].clone();
+        let mut map = BTreeMap::new();
+        remap_element_ids_deep(&mut copy, next_id, &mut map);
+        copy.label = format!("{} Copy", copy.label);
+        let cloned_id = copy.id;
+        sub.elements.insert(idx, copy);
+        return Some((target_id, cloned_id, map.len().saturating_sub(1)));
+    }
+    for child in &mut sub.elements {
+        if let Some(res) = duplicate_nested_layer_recursive(child, target_id, next_id) {
+            return Some(res);
+        }
+    }
+    None
+}
+
+fn reorder_nested_layer_recursive(
+    root: &mut SceneElement,
+    target_id: ElementId,
+    to_index: usize,
+) -> Option<(usize, usize)> {
+    let sub = root.nested_scene.as_deref_mut()?;
+    if let Some(from) = sub.index_of(target_id) {
+        let to = to_index.min(sub.elements.len().saturating_sub(1));
+        let el = sub.elements.remove(from);
+        sub.elements.insert(to, el);
+        return Some((from, to));
+    }
+    for child in &mut sub.elements {
+        if let Some(res) = reorder_nested_layer_recursive(child, target_id, to_index) {
+            return Some(res);
+        }
+    }
+    None
+}
+
+fn apply_edge_decoration_fields(
+    dec: &mut EdgeDecoration,
+    val: &Value,
+    field: &str,
+) -> Result<(), McpError> {
+    if !val.is_object() {
+        return Err(bad_arg(field, "expected object or null"));
+    }
+    if let Some(en) = opt_bool(val, "enabled") {
+        dec.enabled = en;
+    }
+    if let Some(c) = opt_str(val, "color") {
+        dec.color = parse_color(c)?;
+    }
+    if let Some(a) = opt_f64(val, "alpha") {
+        dec.alpha = finite_f32(a, field)?.clamp(0.0, 1.0);
+    }
+    if let Some(sz) = opt_f64(val, "size") {
+        dec.size = finite_f32(sz, field)?.max(0.0);
+    }
+    if let Some(h) = opt_f64(val, "hardness") {
+        dec.hardness = finite_f32(h, field)?.clamp(0.0, 1.0);
+    }
+    if let Some(off) = val.get("offset") {
+        dec.offset = parse_vec2(off, field)?;
+    }
+    if let Some(dir) = opt_str(val, "direction") {
+        dec.direction = parse_enum::<EdgeDecorationDirection>(dir, "direction")?;
+    }
+    if let Some(cap) = opt_str(val, "cap") {
+        dec.cap = parse_enum::<StrokeCap>(cap, "cap")?;
+    }
+    if let Some(join) = opt_str(val, "join") {
+        dec.join = parse_enum::<StrokeJoin>(join, "join")?;
+    }
+    Ok(())
+}
+
+fn detailed_layer_json(el: &SceneElement, root_id: Option<ElementId>, global_start_ms: i32) -> Value {
+    let shape_json = el.live_shape.as_ref().map(|s| {
+        let params: BTreeMap<String, f32> = s.params.iter().map(|(k, v)| (k.clone(), v.value)).collect();
+        json!({ "kind": s.kind, "params": params })
+    });
+    let text_json = el.text.as_ref().map(|t| {
+        json!({
+            "content": t.content,
+            "font_family": t.font_family,
+            "font_style": t.font_style,
+            "size": t.size.value,
+            "size_animated": t.size.is_animated(),
+            "color": t.color.value.to_hex(),
+            "align": t.align,
+            "v_align": t.v_align,
+            "box_mode": t.box_mode,
+            "box_width": t.box_width,
+            "case_transform": t.case_transform,
+            "line_spacing": t.line_spacing,
+            "letter_spacing": t.letter_spacing,
+            "word_spacing": t.word_spacing,
+            "bg_highlight_enabled": t.bg_highlight_enabled,
+            "bg_highlight_color": t.bg_highlight_color.to_hex(),
+            "bg_highlight_pad_x": t.bg_highlight_pad_x,
+            "bg_highlight_pad_y": t.bg_highlight_pad_y,
+            "bg_highlight_radius": t.bg_highlight_radius,
+            "typewriter_enabled": t.typewriter_enabled,
+            "typewriter_unit": t.typewriter_unit,
+            "typewriter_start": t.typewriter_start.value,
+            "typewriter_end": t.typewriter_end.value
+        })
+    });
+    let effects_json: Vec<Value> = el
+        .effects
+        .iter()
+        .map(|fx| {
+            let params: BTreeMap<String, Value> = fx
+                .params
+                .iter()
+                .map(|(k, v)| (k.clone(), effect_param_default_json(v)))
+                .collect();
+            json!({
+                "instance_id": fx.instance_id,
+                "effect_id": fx.effect_id,
+                "enabled": fx.enabled,
+                "params": params
+            })
+        })
+        .collect();
+    let children_ids: Vec<ElementId> = el
+        .nested_scene
+        .as_deref()
+        .map(|ns| ns.elements.iter().map(|c| c.id).collect())
+        .unwrap_or_default();
+
+    json!({
+        "id": el.id,
+        "root_id": root_id,
+        "label": el.label,
+        "type": el.element_type,
+        "tag": el.tag,
+        "hidden": el.hidden,
+        "parent": el.parent,
+        "start_ms": el.start_time_ms,
+        "end_ms": el.end_time_ms,
+        "in_ms": el.in_time_ms,
+        "out_ms": el.out_time_ms,
+        "project_start_ms": global_start_ms,
+        "loop_media": el.loop_media,
+        "blending_mode": el.blending_mode,
+        "clipping_mask": el.clipping_mask,
+        "group_mode": el.group_mode,
+        "children_ids": children_ids,
+        "transform": {
+            "location": [el.transform.location.value.x, el.transform.location.value.y, el.transform.location.value.z],
+            "pivot": [el.transform.pivot.value.x, el.transform.pivot.value.y],
+            "scale": [el.transform.scale.value.x, el.transform.scale.value.y],
+            "orientation": el.transform.orientation.value,
+            "size": el.transform.size.value,
+            "rotation": el.transform.rotation.value,
+            "opacity": el.transform.opacity.value,
+            "skew": [el.transform.skew.value.x, el.transform.skew.value.y],
+            "animated": {
+                "location": el.transform.location.is_animated(),
+                "pivot": el.transform.pivot.is_animated(),
+                "scale": el.transform.scale.is_animated(),
+                "orientation": el.transform.orientation.is_animated(),
+                "size": el.transform.size.is_animated(),
+                "rotation": el.transform.rotation.is_animated(),
+                "opacity": el.transform.opacity.is_animated(),
+                "skew": el.transform.skew.is_animated()
+            }
+        },
+        "fill": {
+            "type": el.fill_type,
+            "color": el.fill_color.value.to_hex(),
+            "media": el.fill_media,
+            "media_fill_mode": el.media_fill_mode,
+            "gradient": el.fill_gradient
+        },
+        "edge_style": {
+            "stroke": el.stroke.as_ref().map(|k| &k.value),
+            "drop_shadow": el.drop_shadow.as_ref().map(|k| &k.value),
+            "borders": el.borders.iter().map(|k| &k.value).collect::<Vec<_>>()
+        },
+        "audio": {
+            "src": el.audio_src,
+            "gain": el.gain.value,
+            "muted": el.gain.value <= 0.001,
+            "fade_in_ms": el.fade_in_ms,
+            "fade_out_ms": el.fade_out_ms
+        },
+        "shape": shape_json,
+        "text": text_json,
+        "camera_properties": el.camera_properties,
+        "effects": effects_json
+    })
+}
+
+fn encode_png_rgba8_bytes(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, McpError> {
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(std::io::Cursor::new(&mut out), width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|e| bad_arg("png", e.to_string()))?;
+        writer
+            .write_image_data(rgba)
+            .map_err(|e| bad_arg("png", e.to_string()))?;
+    }
+    Ok(out)
+}
+
+fn write_bytes_atomic_like(path: &Path, bytes: &[u8]) -> Result<(), McpError> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let mut file = BufWriter::new(File::create(path)?);
+    file.write_all(bytes)?;
+    file.flush()?;
+    Ok(())
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = if chunk.len() > 1 { u32::from(chunk[1]) } else { 0 };
+        let b2 = if chunk.len() > 2 { u32::from(chunk[2]) } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
 }
