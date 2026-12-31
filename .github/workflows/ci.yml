@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check-and-test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install FFmpeg
+        uses: FedericoCarboni/setup-ffmpeg@v3
+        with:
+          ffmpeg-version: release
+
+      - name: Validate Plugin Store registry.json
+        shell: pwsh
+        run: |
+          $reg = Get-Content "plugins/registry.json" -Raw | ConvertFrom-Json
+          if ($reg.schema_version -ne 1) {
+            throw "Expected schema_version 1 in plugins/registry.json, got $($reg.schema_version)"
+          }
+          Write-Host "registry.json valid ($($reg.plugins.Count) plugins)"
+
+      - name: Cargo check workspace
+        run: cargo check --workspace
+
+      - name: Cargo test workspace
+        run: cargo test --workspace

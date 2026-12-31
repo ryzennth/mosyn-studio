@@ -1,0 +1,69 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-windows-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --release --workspace
+
+      - name: Package portable ZIP and compute SHA-256
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $zipName = "MosynStudio-$tag-windows-x64.zip"
+          $zipPath = Join-Path $env:RUNNER_TEMP $zipName
+          $shaPath = "$zipPath.sha256"
+          $stage = Join-Path $env:RUNNER_TEMP "mosyn_pkg"
+          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+          New-Item -ItemType Directory -Path $stage | Out-Null
+
+          Copy-Item "target\release\Mosyn.exe" $stage
+          Copy-Item "target\release\MosynMCP.exe" $stage
+          Copy-Item "assets" (Join-Path $stage "assets") -Recurse
+          if (Test-Path "docs") { Copy-Item "docs" (Join-Path $stage "docs") -Recurse }
+          if (Test-Path "plugins") { Copy-Item "plugins" (Join-Path $stage "plugins") -Recurse }
+          foreach ($f in @("LICENSE", "README.md", "CONTRIBUTING.md", "THIRD_PARTY_NOTICES.md", "CHANGELOG.md")) {
+            if (Test-Path $f) { Copy-Item $f $stage }
+          }
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [System.IO.Compression.ZipFile]::CreateFromDirectory($stage, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+          $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash
+          "$hash  $zipName" | Set-Content -Path $shaPath -Encoding ASCII
+
+          "ZIP_PATH=$zipPath" >> $env:GITHUB_ENV
+          "SHA_PATH=$shaPath" >> $env:GITHUB_ENV
+          Write-Host "Packaged $zipName (SHA-256: $hash)"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ${{ env.ZIP_PATH }}
+            ${{ env.SHA_PATH }}
+          generate_release_notes: true
+          body: |
+            Windows x64 portable build containing `Mosyn.exe`, `MosynMCP.exe`, and `assets/`.
+
+            > **Requires FFmpeg in `PATH` for video/audio export.**

@@ -67,6 +67,8 @@ pub struct ExportAudioClip {
     pub in_ms: i32,
     pub duration_ms: i32,
     pub gain: f32,
+    pub fade_in_ms: i32,
+    pub fade_out_ms: i32,
 }
 
 /// Recursively collects all active audio layers (including nested groups) with timeline offsets.
@@ -104,6 +106,8 @@ fn collect_audio_recursive(
                                 in_ms: el.in_time_ms.max(0),
                                 duration_ms: dur,
                                 gain,
+                                fade_in_ms: el.fade_in_ms.max(0),
+                                fade_out_ms: el.fade_out_ms.max(0),
                             });
                         }
                     }
@@ -235,6 +239,15 @@ pub fn build_audio_filter_complex_with_offset(
         if (clip.gain - 1.0).abs() > 0.001 {
             chain.push_str(&format!(",volume={:.4}", clip.gain.clamp(0.0, 4.0)));
         }
+        if clip.fade_in_ms > 0 {
+            let fi_sec = (f64::from(clip.fade_in_ms.min(clip.duration_ms.max(1))) / 1000.0).max(0.001);
+            chain.push_str(&format!(",afade=t=in:st=0:d={fi_sec:.3}"));
+        }
+        if clip.fade_out_ms > 0 {
+            let fo_sec = (f64::from(clip.fade_out_ms.min(clip.duration_ms.max(1))) / 1000.0).max(0.001);
+            let st_sec = (dur_sec - fo_sec).max(0.0);
+            chain.push_str(&format!(",afade=t=out:st={st_sec:.3}:d={fo_sec:.3}"));
+        }
         if clip.start_ms > 0 {
             let d = clip.start_ms;
             chain.push_str(&format!(",adelay={d}|{d}:all=1"));
@@ -269,6 +282,8 @@ fn resolve_audio_clips(settings: &ExportSettings) -> Vec<ExportAudioClip> {
                 in_ms: 0,
                 duration_ms: settings.duration_ms.max(1),
                 gain: 1.0,
+                fade_in_ms: 0,
+                fade_out_ms: 0,
             }];
         }
     }

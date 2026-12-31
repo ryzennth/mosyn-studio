@@ -42,7 +42,7 @@ fn mcp_full_lifecycle_create_edit_animate_effect_xml_and_render() {
         json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
     );
     let tools = tools_resp["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 34, "expected 34 MCP tools (33 prior + set_camera)");
+    assert_eq!(tools.len(), 38, "expected 38 MCP tools (34 prior + 4 Stage 2 tools)");
     for expected in [
         "create_project",
         "open_project",
@@ -77,6 +77,10 @@ fn mcp_full_lifecycle_create_edit_animate_effect_xml_and_render() {
         "redo",
         "collect_project_assets",
         "render_preview_frame",
+        "export_frame_png",
+        "split_layer",
+        "list_presets",
+        "apply_effect_preset",
         "export_media",
     ] {
         assert!(
@@ -1430,4 +1434,185 @@ fn mcp_unrestricted_relative_and_omitted_project_paths_use_default_dir() {
     let op_json: Value =
         serde_json::from_str(op["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(op_json["scene"]["title"], "Relative Promo");
+}
+
+#[test]
+fn mcp_stage2_export_frame_png_split_layer_and_presets() {
+    use dm_core::{EffectPreset, EffectRef};
+    use dm_storage::save_effect_preset;
+
+    let dir = TempDir::new().unwrap();
+    let policy = PathPolicy::confined_to(dir.path()).unwrap();
+    let mut server = McpServer::new(policy);
+
+    let bundle_path = dir.path().join("stage2.dmproj");
+    let created = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "create_project", "arguments": {
+                "title": "Stage 2 Test", "width": 160, "height": 120, "fps": 30,
+                "duration_ms": 4000, "background": "#102030FF",
+                "save_path": bundle_path.display().to_string(),
+                "overwrite": true
+            }}
+        }),
+    );
+    assert_eq!(created["result"]["isError"], false, "create failed: {created}");
+
+    // Add a small shape layer centered on canvas (1000..3000 ms).
+    let added = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "add_layer", "arguments": {
+                "layer_type": "shape", "label": "Clip A", "shape_kind": "circle",
+                "start_ms": 1000, "end_ms": 3000
+            }}
+        }),
+    );
+    assert_eq!(added["result"]["isError"], false, "add_layer failed: {added}");
+    let layer_id = serde_json::from_str::<Value>(
+        added["result"]["content"][0]["text"].as_str().unwrap(),
+    )
+    .unwrap()["id"]
+    .as_u64()
+    .unwrap();
+    call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": { "name": "set_transform", "arguments": {
+                "layer_id": layer_id, "scale": [0.25, 0.25]
+            }}
+        }),
+    );
+
+    // 1. export_frame_png with transparent=true -> corners must have alpha == 0.
+    let trans_png = dir.path().join("frame_transparent.png");
+    let exp_t = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": { "name": "export_frame_png", "arguments": {
+                "output_path": trans_png.display().to_string(),
+                "time_ms": 1500, "width": 160, "height": 120,
+                "transparent": true, "overwrite": true
+            }}
+        }),
+    );
+    assert_eq!(exp_t["result"]["isError"], false, "export_frame_png failed: {exp_t}");
+    let (w, h, rgba) = read_png_rgba_and_dims(&trans_png);
+    assert_eq!((w, h), (160, 120));
+    assert_eq!(rgba[3], 0, "top-left corner must be transparent when transparent=true");
+
+    // 2. split_layer at project_ms=1800 -> two halves (1000..1800, 1800..3000), single Undo restores 1 layer.
+    let split = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+            "params": { "name": "split_layer", "arguments": {
+                "layer_id": layer_id, "time_ms": 1800, "time_space": "project_ms"
+            }}
+        }),
+    );
+    assert_eq!(split["result"]["isError"], false, "split_layer failed: {split}");
+    let split_json: Value =
+        serde_json::from_str(split["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(split_json["left"]["start_ms"], 1000);
+    assert_eq!(split_json["left"]["end_ms"], 1800);
+    assert_eq!(split_json["right"]["start_ms"], 1800);
+    assert_eq!(split_json["right"]["end_ms"], 3000);
+
+    let list_after_split = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 6, "method": "tools/call",
+            "params": { "name": "list_layers", "arguments": {} }
+        }),
+    );
+    let ls_json: Value = serde_json::from_str(
+        list_after_split["result"]["content"][0]["text"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(ls_json["count"], 2);
+
+    // Single undo collapses both halves back into the original layer!
+    let undo_resp = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": { "name": "undo", "arguments": { "steps": 1 } }
+        }),
+    );
+    assert_eq!(undo_resp["result"]["isError"], false);
+    let list_after_undo = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 8, "method": "tools/call",
+            "params": { "name": "list_layers", "arguments": {} }
+        }),
+    );
+    let lu_json: Value = serde_json::from_str(
+        list_after_undo["result"]["content"][0]["text"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(lu_json["count"], 1);
+    assert_eq!(lu_json["layers"][0]["end_ms"], 3000);
+
+    // 3. list_presets + apply_effect_preset from a custom dir inside confined root.
+    let presets_dir = dir.path().join("presets");
+    fs::create_dir_all(&presets_dir).unwrap();
+    let preset = EffectPreset {
+        id: "warm_glow".to_string(),
+        name: "Warm Glow".to_string(),
+        effects: vec![
+            EffectRef {
+                instance_id: 99,
+                effect_id: "color_exposure".to_string(),
+                enabled: true,
+                params: Default::default(),
+            },
+            EffectRef {
+                instance_id: 100,
+                effect_id: "blur_gaussian".to_string(),
+                enabled: true,
+                params: Default::default(),
+            },
+        ],
+    };
+    save_effect_preset(&presets_dir.join("warm_glow.json"), &preset).unwrap();
+
+    let listed = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+            "params": { "name": "list_presets", "arguments": {
+                "dir": presets_dir.display().to_string()
+            }}
+        }),
+    );
+    assert_eq!(listed["result"]["isError"], false, "list_presets failed: {listed}");
+    let lp_json: Value =
+        serde_json::from_str(listed["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(lp_json["count"], 1);
+    assert_eq!(lp_json["presets"][0]["id"], "warm_glow");
+
+    let applied = call_json(
+        &mut server,
+        json!({
+            "jsonrpc": "2.0", "id": 10, "method": "tools/call",
+            "params": { "name": "apply_effect_preset", "arguments": {
+                "layer_id": layer_id,
+                "preset_id": "warm_glow",
+                "dir": presets_dir.display().to_string()
+            }}
+        }),
+    );
+    assert_eq!(applied["result"]["isError"], false, "apply_effect_preset failed: {applied}");
+    let ap_json: Value =
+        serde_json::from_str(applied["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(ap_json["applied_count"], 2);
+    assert_eq!(ap_json["applied_effects"][0]["instance_id"], 1);
+    assert_eq!(ap_json["applied_effects"][1]["instance_id"], 2);
 }

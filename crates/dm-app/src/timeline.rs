@@ -1094,13 +1094,12 @@ pub fn show_timeline(ctrl: &mut EditorController, ui: &mut egui::Ui) {
             }
             let center = Pos2::new(kx, row_y + 7.5);
             let interactive = is_selected && ctrl.is_keyframe_context_active(el_snapshot.id, prop);
-            let selected = interactive
-                && ctrl.selected_keyframe
-                    == Some(SelectedKeyframe {
-                        element_id: el_snapshot.id,
-                        prop,
-                        index: kf_idx,
-                    });
+            let kf_token = SelectedKeyframe {
+                element_id: el_snapshot.id,
+                prop,
+                index: kf_idx,
+            };
+            let selected = interactive && ctrl.is_keyframe_selected(kf_token);
             let d = if selected {
                 5.4
             } else if interactive {
@@ -1160,23 +1159,17 @@ pub fn show_timeline(ctrl: &mut EditorController, ui: &mut egui::Ui) {
             }
 
             if kf_resp.clicked() {
+                let shift_held = ui.input(|i| i.modifiers.shift);
                 ctrl.active_prop = prop;
                 ctrl.playhead_ms = abs_t.clamp(0.0, content_ms);
-                ctrl.selected_keyframe = Some(SelectedKeyframe {
-                    element_id: el_snapshot.id,
-                    prop,
-                    index: kf_idx,
-                });
+                if shift_held {
+                    ctrl.toggle_keyframe_selection(kf_token);
+                } else {
+                    ctrl.select_single_keyframe(kf_token);
+                }
             }
             if kf_resp.secondary_clicked() {
-                delete_selected_keyframe(
-                    ctrl,
-                    SelectedKeyframe {
-                        element_id: el_snapshot.id,
-                        prop,
-                        index: kf_idx,
-                    },
-                );
+                delete_selected_keyframe(ctrl, kf_token);
             }
             if kf_resp.dragged() {
                 let dt = f64::from(kf_resp.drag_delta().x / px_per_ms);
@@ -1196,8 +1189,23 @@ pub fn show_timeline(ctrl: &mut EditorController, ui: &mut egui::Ui) {
                     let applied_dt = target_local - local_t;
                     if applied_dt.abs() > 0.01 {
                         let mut after = el_snapshot.clone();
-                        move_keyframe(&mut after, prop, kf_idx, applied_dt);
-                        pending_commit = Some(("Move Keyframe", el_snapshot.clone(), after));
+                        let group_selected = ctrl.selected_keyframes.contains(&kf_token)
+                            && ctrl.selected_keyframes.len() > 1;
+                        if group_selected {
+                            let same_layer: Vec<SelectedKeyframe> = ctrl
+                                .selected_keyframes
+                                .iter()
+                                .copied()
+                                .filter(|k| k.element_id == el_snapshot.id)
+                                .collect();
+                            for item in same_layer {
+                                move_keyframe(&mut after, item.prop, item.index, applied_dt);
+                            }
+                            pending_commit = Some(("Move Keyframes", el_snapshot.clone(), after));
+                        } else {
+                            move_keyframe(&mut after, prop, kf_idx, applied_dt);
+                            pending_commit = Some(("Move Keyframe", el_snapshot.clone(), after));
+                        }
                     }
                 }
             }
@@ -2583,31 +2591,51 @@ pub fn delete_selected_keyframe(ctrl: &mut EditorController, sk: SelectedKeyfram
         return;
     };
     let mut after = before.clone();
-    let _ = match sk.prop {
-        AnimProp::Location => after.transform.location.remove_keyframe_at(sk.index).map(|_| ()),
-        AnimProp::Pivot => after.transform.pivot.remove_keyframe_at(sk.index).map(|_| ()),
-        AnimProp::Scale => after.transform.scale.remove_keyframe_at(sk.index).map(|_| ()),
-        AnimProp::Rotation => after.transform.rotation.remove_keyframe_at(sk.index).map(|_| ()),
-        AnimProp::Opacity => after.transform.opacity.remove_keyframe_at(sk.index).map(|_| ()),
-        AnimProp::Skew => after.transform.skew.remove_keyframe_at(sk.index).map(|_| ()),
-        AnimProp::TextSize => after
-            .text
-            .as_mut()
-            .ok_or(dm_core::CoreError::IndexOutOfBounds { index: sk.index, len: 0 })
-            .and_then(|t| t.size.remove_keyframe_at(sk.index).map(|_| ())),
-        AnimProp::TextLineHeight => after
-            .text
-            .as_mut()
-            .ok_or(dm_core::CoreError::IndexOutOfBounds { index: sk.index, len: 0 })
-            .and_then(|t| t.line_height.remove_keyframe_at(sk.index).map(|_| ())),
-        AnimProp::TextTracking => after
-            .text
-            .as_mut()
-            .ok_or(dm_core::CoreError::IndexOutOfBounds { index: sk.index, len: 0 })
-            .and_then(|t| t.tracking.remove_keyframe_at(sk.index).map(|_| ())),
+    let mut targets: Vec<SelectedKeyframe> = if ctrl.selected_keyframes.contains(&sk)
+        && ctrl.selected_keyframes.len() > 1
+    {
+        ctrl.selected_keyframes
+            .iter()
+            .copied()
+            .filter(|k| k.element_id == sk.element_id)
+            .collect()
+    } else {
+        vec![sk]
     };
-    ctrl.commit_element_edit("Delete Keyframe", before, after);
-    ctrl.selected_keyframe = None;
+    // Delete highest index first per property so earlier indices remain valid.
+    targets.sort_by(|a, b| b.index.cmp(&a.index));
+    for item in &targets {
+        let _ = match item.prop {
+            AnimProp::Location => after.transform.location.remove_keyframe_at(item.index).map(|_| ()),
+            AnimProp::Pivot => after.transform.pivot.remove_keyframe_at(item.index).map(|_| ()),
+            AnimProp::Scale => after.transform.scale.remove_keyframe_at(item.index).map(|_| ()),
+            AnimProp::Rotation => after.transform.rotation.remove_keyframe_at(item.index).map(|_| ()),
+            AnimProp::Opacity => after.transform.opacity.remove_keyframe_at(item.index).map(|_| ()),
+            AnimProp::Skew => after.transform.skew.remove_keyframe_at(item.index).map(|_| ()),
+            AnimProp::TextSize => after
+                .text
+                .as_mut()
+                .ok_or(dm_core::CoreError::IndexOutOfBounds { index: item.index, len: 0 })
+                .and_then(|t| t.size.remove_keyframe_at(item.index).map(|_| ())),
+            AnimProp::TextLineHeight => after
+                .text
+                .as_mut()
+                .ok_or(dm_core::CoreError::IndexOutOfBounds { index: item.index, len: 0 })
+                .and_then(|t| t.line_height.remove_keyframe_at(item.index).map(|_| ())),
+            AnimProp::TextTracking => after
+                .text
+                .as_mut()
+                .ok_or(dm_core::CoreError::IndexOutOfBounds { index: item.index, len: 0 })
+                .and_then(|t| t.tracking.remove_keyframe_at(item.index).map(|_| ())),
+        };
+    }
+    let label = if targets.len() > 1 {
+        "Delete Keyframes"
+    } else {
+        "Delete Keyframe"
+    };
+    ctrl.commit_element_edit(label, before, after);
+    ctrl.clear_keyframe_selection();
 }
 
 #[allow(dead_code)]

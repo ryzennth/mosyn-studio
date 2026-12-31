@@ -475,6 +475,10 @@ pub struct SceneElement {
     pub borders: Vec<Keyable<EdgeDecoration>>,
     pub drop_shadow: Option<Keyable<EdgeDecoration>>,
     pub gain: Keyable<f32>,
+    #[serde(default)]
+    pub fade_in_ms: i32,
+    #[serde(default)]
+    pub fade_out_ms: i32,
     pub audio_src: Option<String>,
     pub camera_properties: Option<CameraProperties>,
     pub nested_scene: Option<Box<Scene>>,
@@ -527,6 +531,8 @@ impl SceneElement {
             borders: Vec::new(),
             drop_shadow: None,
             gain: Keyable::constant(1.0),
+            fade_in_ms: 0,
+            fade_out_ms: 0,
             audio_src: None,
             camera_properties: (element_type == SceneElementType::Camera)
                 .then(CameraProperties::default),

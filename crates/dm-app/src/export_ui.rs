@@ -104,6 +104,48 @@ pub fn default_frame_png_filename(title: &str, playhead_ms: f64, fps: f64) -> St
     format!("{stem}_frame_{frame_num:04}.png")
 }
 
+/// Renders a lightweight aspect-correct thumbnail PNG (max side 360px) for the Dashboard
+/// card using the same offscreen renderer, effects, fonts, and media textures as live preview.
+pub fn render_project_thumbnail(ctrl: &EditorController, out_path: &Path) -> Result<(), String> {
+    let scene = &ctrl.scene;
+    let src_w = scene.width.max(1) as f32;
+    let src_h = scene.height.max(1) as f32;
+    let max_side = 360.0_f32;
+    let scale = (max_side / src_w.max(src_h)).min(1.0);
+    let w = (((src_w * scale).round() as u32).max(64) / 2) * 2;
+    let h = (((src_h * scale).round() as u32).max(64) / 2) * 2;
+
+    let (effects, fonts) = collect_export_assets(ctrl);
+    let mut renderer = OffscreenRenderer::new_headless().map_err(|e| e.to_string())?;
+    for fx in &effects {
+        renderer.register_effect_lazy(fx.schema.clone(), fx.wgsl_source.clone());
+    }
+    for (k, bytes) in &fonts {
+        renderer.register_font_bytes(k.clone(), bytes.clone());
+    }
+
+    let mut media_loader = SceneMediaLoader::default();
+    let project_dir = ctrl.active_bundle_path.as_deref().and_then(Path::parent);
+    media_loader.sync_scene_media_textures(&mut renderer, scene, ctrl.playhead_ms, project_dir);
+
+    renderer
+        .render_scene(scene, ctrl.playhead_ms, w, h)
+        .map_err(|e| e.to_string())?;
+    let rgba = renderer
+        .readback_linear_srgb_straight_rgba8()
+        .map_err(|e| e.to_string())?;
+
+    let mut png_bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(Cursor::new(&mut png_bytes), w, h);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+        writer.write_image_data(&rgba).map_err(|e| e.to_string())?;
+    }
+    atomic_write_bytes(out_path, &png_bytes).map_err(|e| e.to_string())
+}
+
 /// Renders the current playhead frame via the headless offscreen compositor,
 /// converts `Rgba16Float` linear premultiplied to straight sRGB `RGBA8`, and saves atomically as PNG.
 pub fn export_current_frame_png(

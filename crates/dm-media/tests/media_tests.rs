@@ -318,6 +318,8 @@ fn audio_filter_complex_offset_handles_six_clips() {
             in_ms: 0,
             duration_ms: 1500,
             gain: 1.0,
+            fade_in_ms: if i == 0 { 300 } else { 0 },
+            fade_out_ms: if i == 0 { 400 } else { 0 },
         })
         .collect();
 
@@ -328,6 +330,8 @@ fn audio_filter_complex_offset_handles_six_clips() {
             "expected [{i}:a] in m4a filter: {m4a_filter}"
         );
     }
+    assert!(m4a_filter.contains("afade=t=in:st=0:d=0.300"), "expected fade-in: {m4a_filter}");
+    assert!(m4a_filter.contains("afade=t=out:st=1.100:d=0.400"), "expected fade-out: {m4a_filter}");
     assert!(m4a_filter.contains("amix=inputs=6"));
 
     let mux_filter = build_audio_filter_complex(&clips, 10_000);

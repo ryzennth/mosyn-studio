@@ -308,10 +308,15 @@ impl VideoFrameCache {
         width: u32,
         height: u32,
     ) -> Result<&[u8], MediaError> {
-        // Quantize timestamp to 16ms (~60fps buckets) for scrub reuse.
+        // Quantize timestamp to 16ms (~60fps buckets) for scrub reuse with true LRU eviction.
         let bucket = (time_ms / 16.0).round() as i64;
         let key = (path.to_string_lossy().to_string(), bucket, width, height);
-        if !self.entries.contains_key(&key) {
+        if self.entries.contains_key(&key) {
+            if let Some(pos) = self.order.iter().position(|k| k == &key) {
+                let touched = self.order.remove(pos);
+                self.order.push(touched);
+            }
+        } else {
             let bytes = decode_video_frame_rgba(path, (bucket * 16) as f64, width, height)?;
             if self.entries.len() >= self.max_entries {
                 if let Some(oldest) = self.order.first().cloned() {

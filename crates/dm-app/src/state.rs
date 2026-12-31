@@ -319,6 +319,7 @@ pub struct EditorController {
     /// Breadcrumb stack for editing nested Group scenes directly (`parent_group_id, parent_scene, parent_selection`).
     pub group_nav_stack: Vec<(ElementId, Scene, Vec<ElementId>)>,
     pub selected_keyframe: Option<SelectedKeyframe>,
+    pub selected_keyframes: Vec<SelectedKeyframe>,
     pub selected_effect_instance: Option<u64>,
     pub active_prop: AnimProp,
     pub inspector_tab: InspectorTab,
@@ -416,6 +417,7 @@ pub struct EditorController {
     pub missing_media: Vec<MissingMediaRef>,
     pub plugins: crate::plugins_ui::PluginsUiState,
     pub effects_dirty: bool,
+    pub dashboard_thumbs: HashMap<Uuid, (Option<std::time::SystemTime>, egui::TextureHandle)>,
 }
 
 impl EditorController {
@@ -480,6 +482,7 @@ impl EditorController {
             selection_anchor: None,
             group_nav_stack: Vec::new(),
             selected_keyframe: None,
+            selected_keyframes: Vec::new(),
             selected_effect_instance: None,
             active_prop: AnimProp::Location,
             inspector_tab: InspectorTab::MoveTransform,
@@ -577,6 +580,7 @@ impl EditorController {
             missing_media: Vec::new(),
             plugins: crate::plugins_ui::PluginsUiState::default(),
             effects_dirty: false,
+            dashboard_thumbs: HashMap::new(),
         };
         ctrl.reload_effect_plugins();
         ctrl.refresh_projects_from_disk(false);
@@ -812,8 +816,18 @@ impl EditorController {
         match save_bundle(&path, &self.scene, &self.active_assets) {
             Ok(()) => {
                 let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-                self.index
-                    .upsert(ProjectSummary::from_scene(&self.scene, path.clone(), size));
+                let mut summary = ProjectSummary::from_scene(&self.scene, path.clone(), size);
+                let thumb_path = self
+                    .paths
+                    .thumbnails_dir
+                    .join(format!("{}.png", self.scene.id.simple()));
+                if crate::export_ui::render_project_thumbnail(self, &thumb_path).is_ok() {
+                    summary.thumbnail_path = Some(thumb_path);
+                    self.dashboard_thumbs.remove(&self.scene.id);
+                } else if thumb_path.is_file() {
+                    summary.thumbnail_path = Some(thumb_path);
+                }
+                self.index.upsert(summary);
                 if let Err(e) = self.index.save(&self.paths.index_file) {
                     self.status_message = format!("Saved bundle, index error: {e}");
                     return;
@@ -1822,6 +1836,7 @@ impl EditorController {
         self.selected_elements.clear();
         self.selection_anchor = None;
         self.selected_keyframe = None;
+        self.selected_keyframes.clear();
         self.selected_effect_instance = None;
     }
 
@@ -1926,6 +1941,32 @@ impl EditorController {
         let next = self.playhead_ms + frame_ms * f64::from(delta_frames);
         self.playhead_ms = next.clamp(0.0, f64::from(self.scene.total_time_ms));
         self.timeline_reveal_playhead = true;
+    }
+
+    /// Selects a single keyframe (replacing any prior multi-keyframe selection).
+    pub fn select_single_keyframe(&mut self, sk: SelectedKeyframe) {
+        self.selected_keyframe = Some(sk);
+        self.selected_keyframes = vec![sk];
+    }
+
+    /// Toggles a keyframe in the multi-keyframe selection (`Shift+Click` on Timeline).
+    pub fn toggle_keyframe_selection(&mut self, sk: SelectedKeyframe) {
+        if let Some(pos) = self.selected_keyframes.iter().position(|k| *k == sk) {
+            self.selected_keyframes.remove(pos);
+            self.selected_keyframe = self.selected_keyframes.last().copied();
+        } else {
+            self.selected_keyframes.push(sk);
+            self.selected_keyframe = Some(sk);
+        }
+    }
+
+    pub fn is_keyframe_selected(&self, sk: SelectedKeyframe) -> bool {
+        self.selected_keyframe == Some(sk) || self.selected_keyframes.contains(&sk)
+    }
+
+    pub fn clear_keyframe_selection(&mut self) {
+        self.selected_keyframe = None;
+        self.selected_keyframes.clear();
     }
 
     /// Copies the currently selected keyframe's property, value, and easing curve.

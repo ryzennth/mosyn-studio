@@ -362,6 +362,77 @@ fn show_move_transform_tab(
             *edit_label = Some("Rename Layer");
         }
     });
+    if after.element_type == SceneElementType::Audio || after.audio_src.is_some() {
+        ui.add_space(6.0);
+        egui::Frame::new()
+            .fill(pal.bg_deep)
+            .stroke(egui::Stroke::new(0.75, pal.border))
+            .corner_radius(6.0)
+            .inner_margin(egui::Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(icons::glyph_colored(code::VOLUME_2, 13.0, pal.accent));
+                    ui.strong("Audio");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let is_muted = after.gain.value <= 0.001;
+                        let icon = if is_muted { code::VOLUME_X } else { code::VOLUME_2 };
+                        if icons::icon_toggle(
+                            ui,
+                            icon,
+                            13.0,
+                            is_muted,
+                            pal.danger_fill,
+                            if is_muted { "Unmute audio" } else { "Mute audio" },
+                        )
+                        .clicked()
+                        {
+                            after.gain.value = if is_muted { 1.0 } else { 0.0 };
+                            *edit_label = Some("Toggle Audio Mute");
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                let mut pct = (after.gain.value * 100.0).clamp(0.0, 200.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Volume").small().color(pal.text_muted));
+                    if ui
+                        .add(egui::Slider::new(&mut pct, 0.0..=200.0).suffix("%"))
+                        .changed()
+                    {
+                        after.gain.value = (pct / 100.0).clamp(0.0, 2.0);
+                        *edit_label = Some("Adjust Audio Volume");
+                    }
+                });
+                let clip_dur = (after.end_time_ms - after.start_time_ms).max(0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Fade In").small().color(pal.text_muted));
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut after.fade_in_ms)
+                                .range(0..=clip_dur)
+                                .speed(20.0)
+                                .suffix(" ms"),
+                        )
+                        .changed()
+                    {
+                        *edit_label = Some("Adjust Audio Fade In");
+                    }
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("Out").small().color(pal.text_muted));
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut after.fade_out_ms)
+                                .range(0..=clip_dur)
+                                .speed(20.0)
+                                .suffix(" ms"),
+                        )
+                        .changed()
+                    {
+                        *edit_label = Some("Adjust Audio Fade Out");
+                    }
+                });
+            });
+    }
     ui.add_space(8.0);
 
     let active_prop = match ctrl.transform_subtab {

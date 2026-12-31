@@ -2,7 +2,7 @@
 
 use serde_json::{json, Value};
 
-/// Returns the JSON array of all 34 MCP tool definitions exposed by `MosynMCP`.
+/// Returns the JSON array of all 38 MCP tool definitions exposed by `MosynMCP`.
 pub fn tool_definitions() -> Value {
     Value::Array(vec![
         // --- Project ---
@@ -496,6 +496,60 @@ pub fn tool_definitions() -> Value {
                     "overwrite": { "type": "boolean", "default": false }
                 },
                 "required": ["output_path"]
+            }
+        }),
+        json!({
+            "name": "export_frame_png",
+            "description": "Render a single frame at time_ms as a straight sRGB RGBA8 PNG (with optional transparent background to avoid dark fringes).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "output_path": { "type": "string", "description": "Destination .png file path." },
+                    "time_ms": { "type": "number", "default": 0 },
+                    "width": { "type": "integer", "minimum": 16, "maximum": 3840 },
+                    "height": { "type": "integer", "minimum": 16, "maximum": 2160 },
+                    "transparent": { "type": "boolean", "default": false, "description": "Ignore scene background and export with straight alpha transparency." },
+                    "overwrite": { "type": "boolean", "default": false }
+                },
+                "required": ["output_path"]
+            }
+        }),
+        json!({
+            "name": "split_layer",
+            "description": "Split a layer (root or nested inside a group) into two trimmed layers at time_ms in a single undo/redo step.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "layer_id": { "type": "integer" },
+                    "time_ms": { "type": "number", "description": "Split timestamp in time_space (default project_ms)." },
+                    "time_space": { "type": "string", "enum": ["project_ms", "local_ms"], "default": "project_ms" }
+                },
+                "required": ["layer_id", "time_ms"]
+            }
+        }),
+        json!({
+            "name": "list_presets",
+            "description": "List saved JSON effect presets from the app presets folder (%LOCALAPPDATA%/Mosyn/presets) or an optional custom directory.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "dir": { "type": "string", "description": "Optional custom presets directory." }
+                }
+            }
+        }),
+        json!({
+            "name": "apply_effect_preset",
+            "description": "Load a JSON effect preset (by preset_id, name, or explicit path) and append its effect stack to a layer in a single undo/redo step.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "layer_id": { "type": "integer" },
+                    "preset_id": { "type": "string", "description": "Preset id field to match in the presets directory." },
+                    "name": { "type": "string", "description": "Preset display name to match (case-insensitive)." },
+                    "path": { "type": "string", "description": "Explicit .json preset file path." },
+                    "dir": { "type": "string", "description": "Optional custom presets directory when looking up by preset_id or name." }
+                },
+                "required": ["layer_id"]
             }
         }),
         json!({

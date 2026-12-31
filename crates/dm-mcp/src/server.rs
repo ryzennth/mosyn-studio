@@ -8,12 +8,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use dm_core::{
     AddElementCommand, BatchAddCommand, BatchRemoveCommand, BatchReplaceCommand, BlendingMode,
-    CameraProperties, CameraType, Color, Easing, EffectCategory, EffectParamValue, EffectRef,
-    ElementId, ElementTag, FillType, GroupElementsCommand, GroupMode, Keyable, Keyframe,
-    LiveShapeKind, LiveShapeRef, MediaInfo, ParamControl, Quat, ReorderElementCommand, Scene,
-    SceneElement, SceneElementType, SliderType, StyledText, StyledTextAlign, TextBoxMode,
-    TextCaseTransform, TextVerticalAlign, TypewriterUnit, UndoStack, UngroupElementCommand, Vec2,
-    Vec3, Vec4,
+    CameraProperties, CameraType, Color, Command, CoreError, Easing, EffectCategory,
+    EffectParamValue, EffectRef, ElementId, ElementTag, FillType, GroupElementsCommand, GroupMode,
+    Keyable, Keyframe, LiveShapeKind, LiveShapeRef, MediaInfo, ParamControl, Quat,
+    ReorderElementCommand, Scene, SceneElement, SceneElementType, SliderType, StyledText,
+    StyledTextAlign, TextBoxMode, TextCaseTransform, TextVerticalAlign, TypewriterUnit, UndoStack,
+    UngroupElementCommand, Vec2, Vec3, Vec4,
 };
 use dm_media::{
     collect_scene_audio_clips, preflight_ffmpeg, probe_media, start_export, ExportContainer,
@@ -22,8 +22,9 @@ use dm_media::{
 use dm_render::{measure_text_metrics, OffscreenRenderer};
 use dm_storage::{
     collect_assets_into_dir, collect_bundled_fonts, default_projects_dir, export_scene_to_xml,
-    import_scene_from_xml, load_bundle, load_xml_template, restore_bundled_fonts, save_bundle,
-    save_xml_template, AppConfig, AppPaths, EffectRegistry, FontManager, BUNDLED_FONTS_PREFIX,
+    import_scene_from_xml, list_effect_presets, load_bundle, load_effect_preset, load_xml_template,
+    restore_bundled_fonts, save_bundle, save_xml_template, AppConfig, AppPaths, EffectRegistry,
+    FontManager, BUNDLED_FONTS_PREFIX,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -261,6 +262,8 @@ impl McpServer {
                 | "add_effect"
                 | "update_effect_param"
                 | "remove_effect"
+                | "split_layer"
+                | "apply_effect_preset"
                 | "undo"
                 | "redo"
         );
@@ -304,8 +307,12 @@ impl McpServer {
             "undo" => self.tool_undo(args),
             "redo" => self.tool_redo(args),
             "collect_project_assets" => self.tool_collect_project_assets(args),
-            // Render & Export
+            // Render & Export & Stage 2 tools
             "render_preview_frame" => self.tool_render_preview_frame(args),
+            "export_frame_png" => self.tool_export_frame_png(args),
+            "split_layer" => self.tool_split_layer(args),
+            "list_presets" => self.tool_list_presets(args),
+            "apply_effect_preset" => self.tool_apply_effect_preset(args),
             "export_media" => self.tool_export_media(args),
             other => Err(McpError::InvalidArg {
                 field: "name".to_string(),
@@ -1859,6 +1866,240 @@ impl McpServer {
         }))
     }
 
+    fn tool_export_frame_png(&mut self, args: &Value) -> Result<Value, McpError> {
+        let mut scene = self.scene.as_ref().ok_or(McpError::NoProjectLoaded)?.clone();
+        let time_ms = opt_f64(args, "time_ms").unwrap_or(0.0);
+        if !time_ms.is_finite() || time_ms < 0.0 {
+            return Err(bad_arg("time_ms", "must be a finite non-negative number"));
+        }
+        let transparent = opt_bool(args, "transparent").unwrap_or(false);
+        if transparent {
+            scene.background = Color::TRANSPARENT;
+        }
+        let raw_out = req_str(args, "output_path")?;
+        let overwrite = opt_bool(args, "overwrite").unwrap_or(false);
+        let out_path = self
+            .policy
+            .validate_write_path(raw_out, &["png"], overwrite, None)?;
+        let w = opt_u64(args, "width").unwrap_or(u64::from(scene.width)).clamp(16, 3840) as u32;
+        let h = opt_u64(args, "height").unwrap_or(u64::from(scene.height)).clamp(16, 2160) as u32;
+
+        if self.renderer.is_none() {
+            let mut renderer = OffscreenRenderer::new_headless()?;
+            for loaded in self.effect_registry.iter() {
+                renderer.register_effect_lazy(loaded.schema.clone(), loaded.wgsl_source.clone());
+            }
+            self.renderer = Some(renderer);
+        }
+        let renderer = self
+            .renderer
+            .as_mut()
+            .ok_or_else(|| bad_arg("renderer", "failed to initialize headless renderer"))?;
+
+        sync_scene_fonts(&scene, &self.font_manager, renderer);
+        let project_dir = self
+            .active_bundle_path
+            .as_deref()
+            .and_then(Path::parent);
+        self.media_loader
+            .sync_scene_media_textures(renderer, &scene, time_ms, project_dir);
+
+        renderer.render_scene(&scene, time_ms, w, h)?;
+        let rgba = renderer.readback_linear_srgb_straight_rgba8()?;
+        write_png_rgba8(&out_path, w, h, &rgba)?;
+
+        Ok(json!({
+            "output_path": out_path.display().to_string(),
+            "width": w,
+            "height": h,
+            "time_ms": time_ms,
+            "transparent": transparent
+        }))
+    }
+
+    fn tool_split_layer(&mut self, args: &Value) -> Result<Value, McpError> {
+        let layer_id = req_u64(args, "layer_id")?;
+        let raw_time = req_f64(args, "time_ms")?;
+        if !raw_time.is_finite() {
+            return Err(bad_arg("time_ms", "must be a finite number"));
+        }
+        let time_space = match opt_str(args, "time_space") {
+            Some(s) => parse_time_space_str(s)?,
+            None => TimeSpace::ProjectMs,
+        };
+
+        let scene = self.scene.as_mut().ok_or(McpError::NoProjectLoaded)?;
+        let global_start_ms = find_global_start_ms(scene, layer_id, 0)
+            .ok_or(McpError::LayerNotFound(layer_id))?;
+        let (root_id, before_root) = snapshot_root_of(scene, layer_id)?;
+        let new_id = scene.next_element_id();
+
+        let (left_info, right_info, split_abs_ms) = if root_id == layer_id {
+            let before = before_root;
+            let split_local = match time_space {
+                TimeSpace::ProjectMs => raw_time.round() as i32 - before.start_time_ms,
+                TimeSpace::LocalMs => raw_time.round() as i32,
+            };
+            let split_abs = before.start_time_ms.saturating_add(split_local);
+            if split_abs <= before.start_time_ms + 1 || split_abs >= before.end_time_ms - 1 {
+                return Err(bad_arg(
+                    "time_ms",
+                    format!(
+                        "split time {split_abs} ms must lie strictly inside layer {} range ({}, {}) ms",
+                        layer_id,
+                        before.start_time_ms + 1,
+                        before.end_time_ms - 1
+                    ),
+                ));
+            }
+            let (left, right) = build_split_halves(&before, new_id, split_abs, split_local);
+            let l_summary = json!({
+                "id": left.id, "label": left.label, "start_ms": left.start_time_ms,
+                "end_ms": left.end_time_ms, "in_ms": left.in_time_ms, "out_ms": left.out_time_ms
+            });
+            let r_summary = json!({
+                "id": right.id, "label": right.label, "start_ms": right.start_time_ms,
+                "end_ms": right.end_time_ms, "in_ms": right.in_time_ms, "out_ms": right.out_time_ms
+            });
+            self.undo.execute(
+                scene,
+                Box::new(SplitRootLayerCommand { before, left, right }),
+            )?;
+            (l_summary, r_summary, split_abs)
+        } else {
+            let mut after_root = before_root.clone();
+            let (l_summary, r_summary, split_abs) = split_nested_layer(
+                &mut after_root,
+                layer_id,
+                global_start_ms,
+                raw_time,
+                time_space,
+                new_id,
+            )?;
+            self.undo.execute(
+                scene,
+                Box::new(BatchReplaceCommand::new(
+                    "Split Layer",
+                    vec![(before_root, after_root)],
+                )),
+            )?;
+            (l_summary, r_summary, split_abs)
+        };
+
+        Ok(json!({
+            "original_id": layer_id,
+            "right_id": new_id,
+            "split_ms": split_abs_ms,
+            "time_space": time_space.as_str(),
+            "left": left_info,
+            "right": right_info
+        }))
+    }
+
+    fn tool_list_presets(&self, args: &Value) -> Result<Value, McpError> {
+        let dir = self.resolve_presets_dir(opt_str(args, "dir"))?;
+        let presets = list_effect_presets(&dir)?;
+        let list: Vec<Value> = presets
+            .iter()
+            .map(|p| {
+                json!({
+                    "id": p.id,
+                    "name": p.name,
+                    "effect_count": p.effects.len(),
+                    "effect_ids": p.effects.iter().map(|e| e.effect_id.clone()).collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        Ok(json!({
+            "dir": dir.display().to_string(),
+            "count": list.len(),
+            "presets": list
+        }))
+    }
+
+    fn tool_apply_effect_preset(&mut self, args: &Value) -> Result<Value, McpError> {
+        let layer_id = req_u64(args, "layer_id")?;
+        let preset = if let Some(raw_path) = opt_str(args, "path") {
+            let path = self.policy.validate_path(raw_path, &["json"])?;
+            load_effect_preset(&path)?
+        } else {
+            let preset_id = opt_str(args, "preset_id");
+            let name = opt_str(args, "name");
+            if preset_id.is_none() && name.is_none() {
+                return Err(bad_arg(
+                    "preset_id",
+                    "provide 'path', 'preset_id', or 'name'",
+                ));
+            }
+            let dir = self.resolve_presets_dir(opt_str(args, "dir"))?;
+            let presets = list_effect_presets(&dir)?;
+            presets
+                .into_iter()
+                .find(|p| {
+                    preset_id.is_some_and(|id| p.id == id)
+                        || name.is_some_and(|n| p.name.eq_ignore_ascii_case(n))
+                })
+                .ok_or_else(|| {
+                    bad_arg(
+                        "preset_id",
+                        format!(
+                            "preset not found in '{}'",
+                            dir.display()
+                        ),
+                    )
+                })?
+        };
+
+        let scene = self.scene.as_mut().ok_or(McpError::NoProjectLoaded)?;
+        let (_, before_root) = snapshot_root_of(scene, layer_id)?;
+        let mut after_root = before_root.clone();
+        let el = find_in_root_mut(&mut after_root, layer_id)
+            .ok_or(McpError::LayerNotFound(layer_id))?;
+
+        let mut next_iid = el.effects.iter().map(|e| e.instance_id).max().unwrap_or(0) + 1;
+        let mut applied_effects = Vec::with_capacity(preset.effects.len());
+        for fx in &preset.effects {
+            let mut instance = fx.clone();
+            instance.instance_id = next_iid;
+            next_iid += 1;
+            applied_effects.push(json!({
+                "instance_id": instance.instance_id,
+                "effect_id": instance.effect_id,
+                "enabled": instance.enabled
+            }));
+            el.effects.push(instance);
+        }
+
+        self.undo.execute(
+            scene,
+            Box::new(BatchReplaceCommand::new(
+                "Apply Effect Preset",
+                vec![(before_root, after_root)],
+            )),
+        )?;
+
+        Ok(json!({
+            "layer_id": layer_id,
+            "preset_id": preset.id,
+            "preset_name": preset.name,
+            "applied_count": applied_effects.len(),
+            "applied_effects": applied_effects
+        }))
+    }
+
+    fn resolve_presets_dir(&self, raw_dir: Option<&str>) -> Result<PathBuf, McpError> {
+        if let Some(dir) = raw_dir {
+            self.policy.validate_path(dir, &[])
+        } else {
+            let paths = AppPaths::resolve().map_err(|e| bad_arg("dir", e.to_string()))?;
+            Ok(paths
+                .projects_dir
+                .parent()
+                .unwrap_or(&paths.projects_dir)
+                .join("presets"))
+        }
+    }
+
     fn tool_export_media(&mut self, args: &Value) -> Result<Value, McpError> {
         let scene = self.scene.as_ref().ok_or(McpError::NoProjectLoaded)?.clone();
         let fmt_str = req_str(args, "format")?;
@@ -3237,4 +3478,133 @@ fn resolve_font_bytes_for_measure(
         "font_family",
         format!("no font bytes found for '{family} {style}' (and no fallback font available)"),
     ))
+}
+
+// ============================================================================
+// Stage 2 MCP helpers: atomic layer splitting
+// ============================================================================
+
+struct SplitRootLayerCommand {
+    before: SceneElement,
+    left: SceneElement,
+    right: SceneElement,
+}
+
+impl Command for SplitRootLayerCommand {
+    fn label(&self) -> &str {
+        "Split Layer"
+    }
+
+    fn apply(&mut self, scene: &mut Scene) -> Result<(), CoreError> {
+        let idx = scene
+            .index_of(self.before.id)
+            .ok_or(CoreError::ElementNotFound(self.before.id))?;
+        scene.elements[idx] = self.left.clone();
+        scene.elements.insert(idx + 1, self.right.clone());
+        Ok(())
+    }
+
+    fn undo(&mut self, scene: &mut Scene) -> Result<(), CoreError> {
+        if let Some(r_idx) = scene.index_of(self.right.id) {
+            scene.elements.remove(r_idx);
+        }
+        let l_idx = scene
+            .index_of(self.left.id)
+            .ok_or(CoreError::ElementNotFound(self.left.id))?;
+        scene.elements[l_idx] = self.before.clone();
+        Ok(())
+    }
+}
+
+fn find_global_start_ms(scene: &Scene, target_id: ElementId, parent_start_ms: i32) -> Option<i32> {
+    for el in &scene.elements {
+        let abs_start = parent_start_ms.saturating_add(el.start_time_ms);
+        if el.id == target_id {
+            return Some(abs_start);
+        }
+        if let Some(sub) = el.nested_scene.as_deref() {
+            if let Some(found) = find_global_start_ms(sub, target_id, abs_start) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+fn build_split_halves(
+    before: &SceneElement,
+    new_id: ElementId,
+    split_abs_ms: i32,
+    split_local_ms: i32,
+) -> (SceneElement, SceneElement) {
+    let mut left = before.clone();
+    left.end_time_ms = split_abs_ms;
+    left.out_time_ms = before.in_time_ms.saturating_add(split_local_ms);
+
+    let mut right = before.clone();
+    right.id = new_id;
+    right.label = format!("{} (Part 2)", before.label);
+    right.start_time_ms = split_abs_ms;
+    right.in_time_ms = before.in_time_ms.saturating_add(split_local_ms);
+    (left, right)
+}
+
+fn split_nested_layer(
+    root: &mut SceneElement,
+    target_id: ElementId,
+    global_start_ms: i32,
+    raw_time: f64,
+    time_space: TimeSpace,
+    new_id: ElementId,
+) -> Result<(Value, Value, i32), McpError> {
+    let sub = root
+        .nested_scene
+        .as_deref_mut()
+        .ok_or(McpError::LayerNotFound(target_id))?;
+    if let Some(idx) = sub.index_of(target_id) {
+        let before = sub.elements[idx].clone();
+        let split_local = match time_space {
+            TimeSpace::ProjectMs => raw_time.round() as i32 - global_start_ms,
+            TimeSpace::LocalMs => raw_time.round() as i32,
+        };
+        let split_abs = before.start_time_ms.saturating_add(split_local);
+        if split_abs <= before.start_time_ms + 1 || split_abs >= before.end_time_ms - 1 {
+            return Err(bad_arg(
+                "time_ms",
+                format!(
+                    "split time {split_abs} ms must lie strictly inside nested layer {} range ({}, {}) ms",
+                    target_id,
+                    before.start_time_ms + 1,
+                    before.end_time_ms - 1
+                ),
+            ));
+        }
+        let (left, right) = build_split_halves(&before, new_id, split_abs, split_local);
+        let l_summary = json!({
+            "id": left.id, "label": left.label, "start_ms": left.start_time_ms,
+            "end_ms": left.end_time_ms, "in_ms": left.in_time_ms, "out_ms": left.out_time_ms
+        });
+        let r_summary = json!({
+            "id": right.id, "label": right.label, "start_ms": right.start_time_ms,
+            "end_ms": right.end_time_ms, "in_ms": right.in_time_ms, "out_ms": right.out_time_ms
+        });
+        sub.elements[idx] = left;
+        sub.elements.insert(idx + 1, right);
+        return Ok((l_summary, r_summary, split_abs));
+    }
+    for child in &mut sub.elements {
+        if child.nested_scene.is_some() {
+            if let Ok(res) = split_nested_layer(
+                child,
+                target_id,
+                global_start_ms,
+                raw_time,
+                time_space,
+                new_id,
+            ) {
+                return Ok(res);
+            }
+        }
+    }
+    Err(McpError::LayerNotFound(target_id))
 }

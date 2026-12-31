@@ -25,7 +25,7 @@ pub struct SceneMediaLoader {
 
 impl Default for SceneMediaLoader {
     fn default() -> Self {
-        Self::new(24)
+        Self::new(96)
     }
 }
 

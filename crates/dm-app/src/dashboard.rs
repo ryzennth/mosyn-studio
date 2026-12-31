@@ -495,6 +495,7 @@ pub fn show_dashboard(
                                             if thumb_resp.clicked() {
                                                 open_id = Some(p.id);
                                             }
+                                            let thumb_tex = load_dashboard_thumb(ctrl, ui.ctx(), p);
                                             paint_project_thumbnail(
                                                 ui.painter(),
                                                 thumb_rect,
@@ -502,6 +503,7 @@ pub fn show_dashboard(
                                                 p.height,
                                                 pal,
                                                 hovered,
+                                                thumb_tex.as_ref(),
                                             );
 
                                             ui.add_space(12.0);
@@ -977,6 +979,44 @@ pub fn show_dashboard(
 }
 
 /// Paints a quiet 16:9 composition preview card with an inner aspect wireframe and corner badge.
+fn load_dashboard_thumb(
+    ctrl: &mut EditorController,
+    ctx: &egui::Context,
+    summary: &dm_storage::ProjectSummary,
+) -> Option<egui::TextureHandle> {
+    let candidate = summary
+        .thumbnail_path
+        .clone()
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            let fallback = ctrl
+                .paths
+                .thumbnails_dir
+                .join(format!("{}.png", summary.id.simple()));
+            fallback.is_file().then_some(fallback)
+        })?;
+    let mtime = std::fs::metadata(&candidate).and_then(|m| m.modified()).ok();
+    if let Some((cached_mtime, handle)) = ctrl.dashboard_thumbs.get(&summary.id) {
+        if *cached_mtime == mtime {
+            return Some(handle.clone());
+        }
+    }
+    let img = image::open(&candidate).ok()?.to_rgba8();
+    let (w, h) = img.dimensions();
+    let color_img = egui::ColorImage::from_rgba_unmultiplied(
+        [w as usize, h as usize],
+        img.as_raw(),
+    );
+    let handle = ctx.load_texture(
+        format!("dash_thumb_{}", summary.id.simple()),
+        color_img,
+        egui::TextureOptions::LINEAR,
+    );
+    ctrl.dashboard_thumbs
+        .insert(summary.id, (mtime, handle.clone()));
+    Some(handle)
+}
+
 fn paint_project_thumbnail(
     painter: &egui::Painter,
     rect: Rect,
@@ -984,42 +1024,62 @@ fn paint_project_thumbnail(
     comp_h: u32,
     pal: Palette,
     hovered: bool,
+    thumb_tex: Option<&egui::TextureHandle>,
 ) {
     painter.rect_filled(rect, 8.0, pal.bg_deep);
+    let aspect = (comp_w.max(1) as f32) / (comp_h.max(1) as f32);
+
+    if let Some(tex) = thumb_tex {
+        // Fit real rendered thumbnail cleanly inside the 16:9 card slot without distortion.
+        let max_w = rect.width() - 6.0;
+        let max_h = rect.height() - 6.0;
+        let (fw, fh) = if aspect >= max_w / max_h {
+            (max_w, max_w / aspect)
+        } else {
+            (max_h * aspect, max_h)
+        };
+        let img_rect = Rect::from_center_size(rect.center(), Vec2::new(fw, fh));
+        painter.image(
+            tex.id(),
+            img_rect,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    } else {
+        // Fallback scaled aspect wireframe when no thumbnail has been rendered yet.
+        let max_fw = rect.width() * 0.56;
+        let max_fh = rect.height() * 0.62;
+        let (fw, fh) = if aspect >= max_fw / max_fh {
+            (max_fw, max_fw / aspect)
+        } else {
+            (max_fh * aspect, max_fh)
+        };
+        let frame_rect = Rect::from_center_size(rect.center(), Vec2::new(fw, fh));
+        painter.rect_filled(
+            frame_rect,
+            3.0,
+            Color32::from_rgba_unmultiplied(
+                pal.accent.r(),
+                pal.accent.g(),
+                pal.accent.b(),
+                if hovered { 34 } else { 18 },
+            ),
+        );
+        painter.rect_stroke(
+            frame_rect,
+            3.0,
+            Stroke::new(
+                1.0,
+                Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), 155),
+            ),
+            egui::StrokeKind::Inside,
+        );
+    }
+
     painter.rect_stroke(
         rect,
         8.0,
         Stroke::new(1.0, if hovered { pal.accent } else { pal.border }),
-        egui::StrokeKind::Inside,
-    );
-
-    // Inner scaled aspect wireframe
-    let aspect = (comp_w.max(1) as f32) / (comp_h.max(1) as f32);
-    let max_fw = rect.width() * 0.56;
-    let max_fh = rect.height() * 0.62;
-    let (fw, fh) = if aspect >= max_fw / max_fh {
-        (max_fw, max_fw / aspect)
-    } else {
-        (max_fh * aspect, max_fh)
-    };
-    let frame_rect = Rect::from_center_size(rect.center(), Vec2::new(fw, fh));
-    painter.rect_filled(
-        frame_rect,
-        3.0,
-        Color32::from_rgba_unmultiplied(
-            pal.accent.r(),
-            pal.accent.g(),
-            pal.accent.b(),
-            if hovered { 34 } else { 18 },
-        ),
-    );
-    painter.rect_stroke(
-        frame_rect,
-        3.0,
-        Stroke::new(
-            1.0,
-            Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), 155),
-        ),
         egui::StrokeKind::Inside,
     );
 
