@@ -2,6 +2,21 @@
 
 All notable changes to **Mosyn Studio** are documented in this file.
 
+## [1.4.1] - 2026-12-31
+
+### Added
+- **`MosynMCP.exe` Stage 3 Tools (`38 → 49` tools, backwards-compatible):**
+  - **Speed & Inspection:** `batch_ops` (single round-trip execution with 1× deferred auto-save), `get_layer` (full layer snapshot including nested groups), `probe_media`, and `render_filmstrip` (contact sheet up to 16 timestamps in a single PNG grid).
+  - **Inline Image Blocks:** Added `return_image: true` support to `render_preview_frame`, `export_frame_png`, and `render_filmstrip` (emits standard MCP `image/png` base64 content blocks).
+  - **Editor Parity:** Added `update_scene` (metadata + bookmarks), `set_audio` (`gain`/`muted`/`fade_in_ms`/`fade_out_ms`), `set_edge_style` (`stroke`/`drop_shadow`/`glow`), `set_gradient`, `set_shape_params`, `save_preset`, and `delete_preset`.
+- **Extended Layer Controls:** Added `bg_highlight_pad_x`, `bg_highlight_pad_y`, `bg_highlight_radius`, `typewriter_start`, and `typewriter_end` to `set_text`, and `media_fill_mode` to `add_layer` / `set_fill_or_blend`.
+
+### Fixed
+- **Strict `add_effect` Parameter Validation:** Rejects unknown/typo parameter names with explicit errors listing valid parameters instead of silently ignoring them.
+- **Group-Safe `duplicate_layers` & Nested Layer Ops:** Added deep ID allocation (`next_element_id_deep`) and recursive child ID + internal `parent` pointer remapping when duplicating groups; `delete_layers`, `duplicate_layers`, and `reorder_layer` now work inside nested groups.
+- **Auto-Probed Audio Layers & Transform Warnings:** `add_layer(audio)` now probes duration automatically (and reports `probe_warning` on failure), and `set_transform` warns via `animated_warning` when editing base values of already-keyframed properties.
+- **Auto-Save Performance & Docs:** Added `fonts_dirty` tracking to avoid redundant font bundling scans on non-text mutations, deferred auto-save in `batch_ops`, and updated `docs/MCP_SETUP.md` from `26` to `49` tools.
+
 ## [1.4.0] - 2026-12-31
 
 ### Added
